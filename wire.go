@@ -18,7 +18,7 @@ type object = map[string]any
 
 func (s *Schema) definition() object {
 	properties := object{}
-	var required []string
+	required := make([]string, 0, len(s.Fields))
 	for k, v := range s.Fields {
 		properties[k] = object{"type": v}
 		required = append(required, k)
@@ -28,23 +28,95 @@ func (s *Schema) definition() object {
 }
 
 func payload(m Model, r Request) (string, object) {
-	body := object{"model": m.Name, "messages": r.Messages}
+	body := object{"model": m.Name}
+	var tools []object
+	for _, tool := range r.Tools {
+		def := object{"name": tool.Name, "description": tool.Description}
+		schema := (&Schema{Fields: tool.Fields}).definition()
+		if m.Provider == Claude {
+			def["input_schema"] = schema
+			tools = append(tools, def)
+		} else {
+			def["parameters"] = schema
+			tools = append(tools, object{"type": "function", "function": def})
+		}
+	}
+	if len(tools) > 0 {
+		body["tools"] = tools
+	}
 	if m.Provider == Claude {
 		body["max_tokens"] = r.MaxTokens
 		if r.Messages[0].Role == "system" {
 			body["system"] = r.Messages[0].Content
-			body["messages"] = r.Messages[1:]
+			r.Messages = r.Messages[1:]
 		}
+		body["messages"] = claudeMessages(r.Messages)
 		if r.Schema != nil {
 			body["output_config"] = object{"format": object{"type": "json_schema", "schema": r.Schema.definition()}}
 		}
 		return "/messages", body
 	}
+	body["messages"] = openAIMessages(r.Messages)
 	body["max_completion_tokens"] = r.MaxTokens
 	if r.Schema != nil {
 		body["response_format"] = object{"type": "json_schema", "json_schema": object{"name": r.Schema.Name, "strict": true, "schema": r.Schema.definition()}}
 	}
 	return "/chat/completions", body
+}
+
+func openAIMessages(history []Message) []object {
+	var messages []object
+	for _, m := range history {
+		msg := object{"role": m.Role, "content": m.Content}
+		if m.Role == "tool" {
+			msg["tool_call_id"] = m.ToolCallID
+		}
+		var calls []object
+		for _, c := range m.ToolCalls {
+			calls = append(calls, object{"type": "function", "id": c.ID, "function": object{"name": c.Name, "arguments": string(c.Arguments)}})
+		}
+		if len(calls) > 0 {
+			msg["tool_calls"] = calls
+		}
+		messages = append(messages, msg)
+	}
+	return messages
+}
+
+func claudeMessages(history []Message) []object {
+	var messages []object
+	for len(history) > 0 {
+		m := history[0]
+		history = history[1:]
+		msg := object{"role": m.Role, "content": m.Content}
+		var blocks []object
+		if m.Role == "tool" {
+			msg["role"] = "user"
+			for {
+				blocks = append(blocks, object{"type": "tool_result", "tool_use_id": m.ToolCallID, "content": m.Content})
+				if len(history) == 0 || history[0].Role != "tool" {
+					break
+				}
+				m, history = history[0], history[1:]
+			}
+			if len(history) > 0 && history[0].Role == "user" {
+				blocks = append(blocks, object{"type": "text", "text": history[0].Content})
+				history = history[1:]
+			}
+		} else if len(m.ToolCalls) > 0 {
+			if m.Content != "" {
+				blocks = append(blocks, object{"type": "text", "text": m.Content})
+			}
+			for _, c := range m.ToolCalls {
+				blocks = append(blocks, object{"type": "tool_use", "id": c.ID, "name": c.Name, "input": c.Arguments})
+			}
+		}
+		if len(blocks) > 0 {
+			msg["content"] = blocks
+		}
+		messages = append(messages, msg)
+	}
+	return messages
 }
 
 func failure(ctx context.Context, err error) error {
@@ -112,7 +184,7 @@ func decode(p Provider, b []byte) (Result, error) {
 			Completion json.RawMessage `json:"completion_tokens"`
 		}
 	}
-	if !utf8.Valid(b) || json.Unmarshal(b, &envelope) != nil {
+	if json.Unmarshal(b, &envelope) != nil {
 		return Result{}, ErrAnswer
 	}
 	u := envelope.Usage
@@ -120,9 +192,9 @@ func decode(p Provider, b []byte) (Result, error) {
 		r := Result{Usage: Usage{count(u.Input), count(u.Output)}}
 		var a struct {
 			Stop    string `json:"stop_reason"`
-			Content []struct{ Type, Text string }
+			Content json.RawMessage
 		}
-		if json.Unmarshal(b, &a) != nil {
+		if !utf8.Valid(b) || json.Unmarshal(b, &a) != nil {
 			return r, ErrAnswer
 		}
 		switch a.Stop {
@@ -130,10 +202,24 @@ func decode(p Provider, b []byte) (Result, error) {
 			r.Finish = Truncated
 		case "refusal":
 			r.Finish = Refused
-		case "end_turn", "stop_sequence":
+		case "end_turn", "stop_sequence", "tool_use":
 			r.Finish = Finished
+			if a.Stop == "tool_use" {
+				r.Finish = ToolRequested
+			}
+			var parts []struct {
+				Type, Text, ID, Name string
+				Input                json.RawMessage
+			}
+			if json.Unmarshal(a.Content, &parts) != nil {
+				return r, ErrAnswer
+			}
 			var text strings.Builder
-			for _, part := range a.Content {
+			for _, part := range parts {
+				if part.Type == "tool_use" {
+					r.ToolCalls = append(r.ToolCalls, ToolCall{ID: part.ID, Name: part.Name, Arguments: part.Input})
+					continue
+				}
 				if part.Type != "text" {
 					return r, ErrAnswer
 				}
@@ -149,10 +235,13 @@ func decode(p Provider, b []byte) (Result, error) {
 	var a struct {
 		Choices []struct {
 			Finish  string `json:"finish_reason"`
-			Message struct{ Content, Refusal string }
+			Message struct {
+				Content, Refusal string
+				Calls            json.RawMessage `json:"tool_calls"`
+			}
 		}
 	}
-	if json.Unmarshal(b, &a) != nil || len(a.Choices) != 1 {
+	if !utf8.Valid(b) || json.Unmarshal(b, &a) != nil || len(a.Choices) != 1 {
 		return r, ErrAnswer
 	}
 	v := a.Choices[0]
@@ -161,9 +250,25 @@ func decode(p Provider, b []byte) (Result, error) {
 		r.Finish = Refused
 	case v.Finish == "length":
 		r.Finish = Truncated
-	case v.Finish == "stop":
+	case v.Finish == "stop" || v.Finish == "tool_calls":
 		r.Finish = Finished
 		r.Answer = v.Message.Content
+		if v.Finish == "tool_calls" {
+			r.Finish = ToolRequested
+		}
+		var calls []struct {
+			ID, Type string
+			Function struct{ Name, Arguments string }
+		}
+		if v.Message.Calls != nil && json.Unmarshal(v.Message.Calls, &calls) != nil {
+			return r, ErrAnswer
+		}
+		for _, call := range calls {
+			if call.Type != "function" {
+				return r, ErrAnswer
+			}
+			r.ToolCalls = append(r.ToolCalls, ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})
+		}
 	default:
 		return r, ErrAnswer
 	}

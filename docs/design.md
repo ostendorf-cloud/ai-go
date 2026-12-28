@@ -14,12 +14,24 @@ Use an HTTPS base ending in /v1 for both APIs. The client appends /chat/completi
 
 Schema names use 1 to 64 ASCII letters, digits, underscores or hyphens. Supply a closed object with all properties required and primitive string, integer, number or boolean values. Other shapes and constraints fail before dispatch.
 
+## Reply to tool calls
+
+The [offline example](../example_test.go) asks how many pens remain. It offers `stock` with one required string field, `item`. The model requests `{"item":"pen"}` with ID `a`. The app checks the name, arguments and permission to read pen stock. It appends the assistant message and a tool reply with ToolCallID `a` and Content `3`. It offers no tools on the next turn. The final answer is “Three pens remain.”
+
+Give each tool a unique name under the schema naming rules. Fields follow the same closed object rules. An empty field map allows a parameterless tool. Each call needs a nonblank ID and one JSON object in Arguments. Use UTF-8 throughout. Treat arguments as untrusted. Check the actual fields, types and values before authorizing and executing each action.
+
+When Finish is ToolRequested, copy Answer and the ordered ToolCalls into one assistant message. Text is optional. Immediately append one message with role `tool` and nonblank Content per ID, in any order. IDs must be unique within that batch. End the history with the complete batch or user text. Earlier calls may name tools you no longer offer. The app keeps history and decides when to stop.
+
+Before every Complete, authorize the subject, redact history and results and enforce data location. Each turn selects the model again and makes at most one attempt. Check Usage on every turn, even on failure. ErrInvalid rejects invalid history or tools before selection. ErrAnswer rejects the whole batch for a malformed call or an unoffered name. Errors clear both Answer and ToolCalls. Schema checks only the final answer.
+
+Use keyed literals for Request, Message and Result. Message and Result now contain slices. Compare fields individually and use stable IDs as map keys.
+
 ## Planned extensions
 
-Messages can gain call IDs, tool calls and correlated results across turns. The app authorizes and executes each tool. An optional admission dependency can allow named subjects on the operator model and reserve estimated input plus maximum output atomically against both installation and subject UTC daily limits. Own models use a separate optional budget. Settle actual usage even for unusable answers. Keep reservations for missing counts, interrupted calls and failed settlement until reconciliation. Retry settlement by reservation ID without repeating the request. Synthetic capability probes use the same selection, network and accounting path with schema and tool examples free of user content.
+An optional admission dependency can allow named subjects on the operator model and reserve estimated input plus maximum output atomically against both installation and subject UTC daily limits. Own models use a separate optional budget. Settle actual usage even for unusable answers. Keep reservations for missing counts, interrupted calls and failed settlement until reconciliation. Retry settlement by reservation ID without repeating the request. Synthetic capability probes use the same selection, network and accounting path with schema and tool examples free of user content.
 
 ## Configure a subject
 
 Pass `ai.Postgres{Pool: runtimePool}` and `ai.NewSecret(string(keyBytes))` to New with AllowOwn enabled. Call Save with Credentials, then read Settings for Model and HasKey. Remove deletes the current record. Use an empty Secret to retain a key. An explicitly empty credential fails validation.
 
-For a structured answer, set Request.Schema to `&ai.Schema{Name: "decision", Fields: map[string]string{"accept": "boolean"}}`. Integer fields require integer notation without a decimal point or exponent. Start with an optional system message and end with a user message. Set MaxTokens to a positive output limit. Use ErrRefused, ErrTruncated and ErrAnswer to distinguish unusable results. ErrProvider indicates a provider error and ErrTransport indicates a connection failure. Cancellation and deadlines use context errors.
+For a structured answer, set Request.Schema to `&ai.Schema{Name: "decision", Fields: map[string]string{"accept": "boolean"}}`. Integer fields require integer notation without a decimal point or exponent. Start with an optional system message. Set MaxTokens to a positive output limit. Use ErrRefused, ErrTruncated and ErrAnswer to distinguish unusable results. ErrProvider indicates a provider error and ErrTransport indicates a connection failure. Cancellation and deadlines use context errors.
