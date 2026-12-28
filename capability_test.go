@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,19 @@ func TestOwnDraft(t *testing.T) {
 	for _, c := range script.Calls {
 		if c != (Choice{draft.Model, Own}) {
 			t.Fatal("draft substituted")
+		}
+	}
+}
+
+func TestDocumentedReasons(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"docs/design.md", "docs/design.de.md"} {
+		b, err := os.ReadFile(path)
+		must(t, err)
+		for _, reason := range []DiagnosticReason{ReasonKeyRefused, ReasonModelUnknown, ReasonUnreachable, ReasonFeatureUnsupported, ReasonProviderLimit, ReasonUnclear} {
+			if strings.Count(string(b), "| `"+string(reason)+"` |") != 1 {
+				t.Errorf("%s: check %s", path, reason)
+			}
 		}
 	}
 }

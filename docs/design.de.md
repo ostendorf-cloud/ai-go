@@ -57,3 +57,28 @@ Aktiviere AllowOwn und übergib `ai.Postgres{Pool: runtimePool}` und `ai.NewSecr
 Für eine strukturierte Antwort kannst du Request.Schema auf `&ai.Schema{Name: "decision", Fields: map[string]string{"accept": "boolean"}}` setzen. Schreibe ganze Zahlen in Feldern vom Typ integer ohne Dezimalpunkt und Exponenten. Eine optionale Systemnachricht steht am Anfang. Gib mit MaxTokens eine positive Obergrenze für die Anzahl der Ausgabetokens an.
 
 ErrRefused bedeutet, dass der Anbieter die Antwort verweigert hat. Bei ErrTruncated ist die Antwort unvollständig, bei ErrAnswer ungültig. ErrProvider meldet einen Fehler des Anbieters und ErrTransport einen Verbindungsfehler. Bei einem Abbruch oder einer Zeitüberschreitung erhältst du den entsprechenden Fehler aus dem Paket context.
+
+## Betreibermodell einrichten
+
+Für einen lokalen Server setzt du `Operator` auf `&ai.Credentials{Model: ai.Model{Provider: ai.OpenAI, Endpoint: "http://127.0.0.1:8080/v1", Name: "demo"}}` und `AllowLocalOperator: true`. Ohne Key entfällt der Header Authorization. Ein ausdrücklich leerer Schlüssel ist ungültig. Bei OpenAI sendet der Dienst einen angegebenen Schlüssel als Bearer-Token. Claude und eigene Modelle erfordern einen Schlüssel.
+
+Beide Schalter für lokale Ziele haben den Typ bool und stehen anfangs auf false. HTTP überträgt Schlüssel und Nachrichten im Klartext. Nur das Betreibermodell darf HTTP nutzen, sofern alle Adressen privat oder Loopback-Adressen sind. Mit `AllowOwn: true, AllowLocalOwn: true` erlaubst du Nutzern, HTTPS-Anfragen an interne Dienste zu richten. Begrenze ausgehende Verbindungen auch im Netzwerk. AllowLocalOperator gilt nur für das Betreibermodell.
+
+Mit `OperatorReasoningEffort: "high"` legst du fest, wie viel Aufwand das Betreibermodell fürs Nachdenken betreiben soll. Eine leere Zeichenkette überlässt die Wahl dem Anbieter. Für beide Protokolle kannst du low, medium, high, xhigh und max einstellen, für OpenAI auch minimal und none. Prüfe, welche Stufen das Modell unterstützt. OpenAI erhält reasoning_effort und max_completion_tokens, Claude erhält output_config.effort und max_tokens. Prüfe bei kompatiblen Servern, ob die Ausgabegrenze greift. Rechne bei ErrTruncated zuerst den Verbrauch ab. Du kannst einen weiteren kostenpflichtigen Aufruf mit höherer Grenze freigeben. Der Dienst wiederholt die Anfrage nie von selbst.
+
+Bedeutet null in deiner App unbegrenzt, übergib nil als Tagesgrenze. Für den Wert daily vom Typ int64 kannst du mit `var budget *int64` beginnen und `if daily != 0 { budget = &daily }` verwenden. Ein Zeiger auf null sperrt Aufrufe.
+
+## Einen Entwurf prüfen
+
+Prüfe zuerst Berechtigung, Ziel und Verarbeitungsort. Mit AllowOwn kannst du `service.CheckOwnCapability(ctx, id, draft, ai.CapabilityJSONSchema, 0)` aufrufen. Beim ersten Test und bei einem Wechsel von Anbieter oder Endpunkt brauchst du einen Schlüssel. Ändert sich nur der Modellname, kannst du Key weglassen. Der Dienst nutzt dann den gespeicherten Schlüssel derselben ID. Er speichert den Entwurf nicht und wechselt nie zu einem anderen Modell. Es gelten dieselben Beispiele und Ausgabegrenzen. Rechne den Verbrauch mit ReservationID und Usage wie beim gespeicherten Modell über OwnLimit ab.
+
+Benenne in Config und Diagnostic die Felder. Übersetze zuerst Status. Nenne bei Unsupported die abgelehnte Funktion aus Capability. Gib bei Inconclusive mit Reason einen Hinweis. Bei Erfolg oder lokalen Fehlern bleibt Reason leer. Prüfe den Fehler gesondert, auch auf ErrAccounting.
+
+| Reason | Hinweis |
+| --- | --- |
+| `key_refused` | Prüfe den Zugangsschlüssel. |
+| `model_unknown` | Prüfe den Modellnamen. |
+| `unreachable` | Die Namensauflösung oder der Verbindungsaufbau ist fehlgeschlagen. |
+| `feature_unsupported` | Der Anbieter lehnt die Funktion ab. |
+| `provider_limit` | Prüfe beim Anbieter die Grenze für Anfragen oder Verbrauch. |
+| `unclear` | Die Antwort lässt offen, ob das Modell die Funktion unterstützt. |
