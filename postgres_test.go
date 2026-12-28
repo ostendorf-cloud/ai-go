@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 )
 
 func must(t *testing.T, err error) {
@@ -53,6 +55,32 @@ func sqlError(t *testing.T, err error, code string) {
 	}
 }
 
+func TestMigrationUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := emptyDatabase(t)
+	db := stdlib.OpenDBFromPool(p)
+	t.Cleanup(func() { must(t, db.Close()) })
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("internal/postgres/migrations"), goose.WithTableName("ai_go_version"), goose.WithDisableGlobalRegistry(true))
+	must(t, err)
+	_, err = provider.UpByOne(ctx)
+	must(t, err)
+	_, err = p.Exec(ctx, "INSERT INTO ai_models(subject_id,provider,endpoint,model,sealed_key) VALUES('a','openai','https://example.org','one','x')")
+	must(t, err)
+	must(t, Migrate(ctx, p))
+	var ok bool
+	must(t, p.QueryRow(ctx, `SELECT
+(SELECT model='one' FROM ai_models WHERE subject_id='a') AND
+(SELECT count(*)=2 AND bool_and(relrowsecurity AND relforcerowsecurity)
+ FROM pg_class WHERE oid IN ('ai_subject_totals'::regclass,'ai_reservations'::regclass)) AND
+(SELECT count(*)=2 AND bool_and(qual IS NOT NULL AND with_check IS NOT NULL)
+ FROM pg_policies WHERE tablename IN ('ai_subject_totals','ai_reservations'))
+AND NOT EXISTS(SELECT FROM ai_operator_totals)`).Scan(&ok))
+	if !ok {
+		t.Fatal("upgrade lost model or budget policies")
+	}
+}
+
 func TestMigration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -61,7 +89,7 @@ func TestMigration(t *testing.T) {
 	snapshot := func() string {
 		var s string
 		must(t, p.QueryRow(ctx, `SELECT jsonb_build_array(
-(SELECT jsonb_agg(c) FROM information_schema.columns c WHERE table_schema='public' AND table_name='ai_models'),
+(SELECT jsonb_agg(c ORDER BY ordinal_position) FROM information_schema.columns c WHERE table_schema='public' AND table_name='ai_models'),
 (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE tablename='ai_models'),
 (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid='public.ai_models'::regclass),
 (SELECT jsonb_agg(p) FROM pg_policies p WHERE tablename='ai_models'),
@@ -73,7 +101,9 @@ func TestMigration(t *testing.T) {
 			_, err := p.Exec(ctx, `INSERT INTO ai_models(subject_id,provider,endpoint,model,sealed_key) VALUES('a','openai','https://example.org','one','x')`)
 			must(t, err)
 		}
+		testBudgetMigration(t, p, populated)
 		before := snapshot()
+		must(t, Down(ctx, p))
 		must(t, Down(ctx, p))
 		must(t, Migrate(ctx, p))
 		if snapshot() != before {
@@ -93,7 +123,84 @@ AND (SELECT uuid_extract_version(id)=7 FROM ai_models) FROM pg_class WHERE oid='
 	}
 	_, err := p.Exec(ctx, "CREATE SCHEMA ai_rollback")
 	must(t, err)
+	must(t, Down(ctx, p))
 	if Down(ctx, p) == nil {
 		t.Fatal("accepted collision")
+	}
+}
+
+func testBudgetMigration(t *testing.T, p *pgxpool.Pool, populated bool) {
+	t.Helper()
+	ctx := t.Context()
+	runtime := runtimePool(t, p, 1)
+	store := Postgres{runtime}
+	if populated {
+		id, err := store.Reserve(ctx, "a", Operator, 12, Limits{})
+		must(t, err)
+		one := 1
+		must(t, store.Settle(ctx, "a", id, Usage{&one, &one}))
+		_, err = store.Reserve(ctx, "a", Own, 3, Limits{})
+		must(t, err)
+		for _, stmt := range []string{
+			"UPDATE ai_operator_totals SET tokens=-1",
+			"UPDATE ai_subject_totals SET tokens=-1",
+			"UPDATE ai_subject_totals SET source='bad'",
+			"UPDATE ai_subject_totals SET subject_id=' b'",
+			"UPDATE ai_reservations SET subject_id=' '",
+			"UPDATE ai_reservations SET source='bad'",
+			"UPDATE ai_reservations SET estimate=0",
+			"UPDATE ai_reservations SET input_tokens=0,output_tokens=NULL",
+			"UPDATE ai_reservations SET input_tokens=NULL,output_tokens=0",
+			"UPDATE ai_reservations SET input_tokens=0,output_tokens=-1",
+		} {
+			_, err = p.Exec(ctx, stmt)
+			sqlError(t, err, "23514")
+		}
+		var ok bool
+		must(t, p.QueryRow(ctx, `SELECT bool_and(uuid_extract_version(id)=7) FROM
+(SELECT id FROM ai_operator_totals UNION ALL SELECT id FROM ai_subject_totals UNION ALL SELECT id FROM ai_reservations) ids`).Scan(&ok))
+		if !ok {
+			t.Fatal("expected UUIDv7")
+		}
+	}
+	snapshot := func() string {
+		var s string
+		must(t, p.QueryRow(ctx, `WITH tables AS (
+SELECT oid,relname,relrowsecurity,relforcerowsecurity,relacl FROM pg_class WHERE relnamespace='public'::regnamespace
+AND relname IN ('ai_operator_totals','ai_subject_totals','ai_reservations'))
+SELECT jsonb_build_array(
+(SELECT jsonb_agg(t ORDER BY relname) FROM tables t),
+(SELECT jsonb_agg(c ORDER BY table_name,ordinal_position) FROM information_schema.columns c WHERE table_schema='public' AND table_name IN (SELECT relname FROM tables)),
+(SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE tablename IN (SELECT relname FROM tables)),
+(SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN (SELECT oid FROM tables)),
+(SELECT jsonb_agg(p ORDER BY tablename) FROM pg_policies p WHERE tablename IN (SELECT relname FROM tables)),
+(SELECT jsonb_agg(m ORDER BY id) FROM ai_operator_totals m),
+(SELECT jsonb_agg(m ORDER BY id) FROM ai_subject_totals m),
+(SELECT jsonb_agg(m ORDER BY id) FROM ai_reservations m))::text`).Scan(&s))
+		return s
+	}
+	before := snapshot()
+	_, err := p.Exec(ctx, "CREATE SCHEMA ai_budget_rollback")
+	must(t, err)
+	if Down(ctx, p) == nil {
+		t.Fatal("accepted budget schema collision")
+	}
+	_, err = p.Exec(ctx, "DROP SCHEMA ai_budget_rollback")
+	must(t, err)
+	must(t, Down(ctx, p))
+	_, err = runtime.Exec(ctx, "SELECT id FROM ai_budget_rollback.ai_operator_totals")
+	sqlError(t, err, "42501")
+	_, err = p.Exec(ctx, "SELECT id FROM ai_models")
+	must(t, err)
+	_, err = p.Exec(ctx, "ALTER SCHEMA ai_budget_rollback RENAME TO saved; CREATE SCHEMA ai_budget_rollback")
+	must(t, err)
+	if Migrate(ctx, p) == nil {
+		t.Fatal("restored unrelated schema")
+	}
+	_, err = p.Exec(ctx, "DROP SCHEMA ai_budget_rollback; ALTER SCHEMA saved RENAME TO ai_budget_rollback")
+	must(t, err)
+	must(t, Migrate(ctx, p))
+	if snapshot() != before {
+		t.Fatal("budget schema or contents changed")
 	}
 }
