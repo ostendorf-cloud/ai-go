@@ -244,9 +244,15 @@ func TestOperatorSettings(t *testing.T) {
 		level string
 		ok    bool
 	}{
-		{"default", OpenAI, Secret{}, "", true}, {"empty", OpenAI, NewSecret(""), "", false}, {"required", Claude, Secret{}, "", false},
-		{"none", OpenAI, key, "none", true}, {"minimal", OpenAI, key, "minimal", true}, {"unknown", OpenAI, key, "HIGH", false},
-		{"claude none", Claude, key, "none", false}, {"claude max", Claude, key, "max", true}, {"claude xhigh", Claude, key, "xhigh", true},
+		{"default", OpenAI, Secret{}, "", true},
+		{"empty", OpenAI, NewSecret(""), "", false},
+		{"required", Claude, Secret{}, "", false},
+		{"none", OpenAI, key, "none", true},
+		{"minimal", OpenAI, key, "minimal", true},
+		{"unknown", OpenAI, key, "HIGH", false},
+		{"claude none", Claude, key, "none", false},
+		{"claude max", Claude, key, "max", true},
+		{"claude xhigh", Claude, key, "xhigh", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := New(Config{Operator: &Credentials{Model{tc.p, "https://model.example", "demo"}, tc.k}, OperatorReasoningEffort: tc.level}, nil, Secret{})

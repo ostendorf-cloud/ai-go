@@ -78,6 +78,12 @@ func TestProviders(t *testing.T) {
 						response = object{"stop_reason": stop, "content": []object{{"type": "text", "text": answer}}, "usage": object{"input_tokens": 0, "output_tokens": 2}}
 					}
 					switch tc.name {
+					case "short":
+						if p == OpenAI {
+							response["choices"] = []object{{"finish_reason": "length", "message": object{"reasoning": "marker", "content": nil, "tool_calls": "partial"}}}
+						} else {
+							response["content"] = []object{{"type": "thinking", "thinking": "marker"}, {"type": "tool_use"}}
+						}
 					case "absent":
 						delete(response, "usage")
 					case "echo":
@@ -109,6 +115,9 @@ func TestProviders(t *testing.T) {
 				}
 				if l.estimate != size.Load()+int64(r.MaxTokens) || (l.settlements == 1) != result.Usage.complete() {
 					t.Fatal("incorrect accounting", l)
+				}
+				if tc.name == "short" && (result.Finish != Truncated || len(result.ToolCalls) != 0) {
+					t.Fatal("lost truncation")
 				}
 				if err != nil && result.Answer != "" {
 					t.Fatal("unusable answer exposed")
@@ -653,6 +662,18 @@ func TestCapabilityHTTP(t *testing.T) {
 			s, err := NewWithAdmission(Config{Operator: &op, OperatorReasoningEffort: effort, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: l, OperatorLimit: &n})
 			must(t, err)
 			d, err := s.CheckCapability(t.Context(), "a", tc.feature, requested)
+			var wantReason DiagnosticReason
+			switch tc.status {
+			case Supported:
+				wantReason = ""
+			case Inconclusive:
+				wantReason = ReasonUnclear
+			case Unsupported:
+				wantReason = ReasonFeatureUnsupported
+			}
+			if d.Reason != wantReason {
+				t.Fatal(d.Reason)
+			}
 			if tc.status == Unsupported && (!errors.Is(err, ErrAccounting) || !errors.Is(err, ErrSettlementConflict)) {
 				t.Fatal(err)
 			}
@@ -670,5 +691,135 @@ func TestCapabilityHTTP(t *testing.T) {
 				t.Fatal(d)
 			}
 		})
+	}
+}
+
+func TestProviderReasons(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		status     int
+		kind, code string
+		want       DiagnosticReason
+	}{
+		{"authentication", 401, "authentication_error", "", ReasonKeyRefused},
+		{"key", 401, "invalid_request_error", "invalid_api_key", ReasonKeyRefused},
+		{"model", 404, "invalid_request_error", "model_not_found", ReasonModelUnknown},
+		{"route", 404, "", "", ReasonUnclear},
+		{"rate", 429, "", "", ReasonProviderLimit},
+		{"quota", 403, "insufficient_quota", "insufficient_quota", ReasonProviderLimit},
+		{"conflict", 401, "invalid_request_error", "model_not_found", ReasonUnclear},
+		{"type conflict", 429, "authentication_error", "rate_limit_exceeded", ReasonUnclear},
+		{"ambiguous", 400, "invalid_request_error", "", ReasonUnclear},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, `{"error":{"type":%q,"code":%q,"message":"marker model_not_found"},"usage":{"prompt_tokens":3,"completion_tokens":0}}`, tc.kind, tc.code)
+			}))
+			t.Cleanup(srv.Close)
+			op := Credentials{Model: Model{OpenAI, srv.URL, "marker"}}
+			limit := int64(5000)
+			s, err := NewWithAdmission(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: &ledger{settleErr: errors.New("marker")}, OperatorLimit: &limit})
+			must(t, err)
+			d, err := s.CheckCapability(t.Context(), "a", CapabilityTools, 0)
+			if !errors.Is(err, ErrProvider) || !errors.Is(err, ErrAccounting) || d.Reason != tc.want || d.Status != Inconclusive || !d.Usage.complete() || d.ReservationID != "hold" || strings.Contains(fmt.Sprint(err, d), "marker") {
+				t.Fatal(d, err)
+			}
+		})
+	}
+}
+
+func TestConnectionEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		local, own bool
+		source     Source
+		ips        []string
+		dial       bool
+	}{
+		{"operator only", true, false, Own, []string{"127.0.0.1"}, false},
+		{"own only", false, true, Operator, []string{"10.0.0.1"}, false},
+		{"private", false, true, Own, []string{"10.0.0.1"}, true},
+		{"loopback", false, true, Own, []string{"127.0.0.1"}, true},
+		{"mixed", true, true, Own, []string{"10.0.0.1", "169.254.169.254"}, false},
+		{"mixed public", false, false, Own, []string{"8.8.8.8", "127.0.0.1"}, false},
+		{"dns", false, false, Own, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := New(Config{AllowOwn: true, AllowLocalOperator: tc.local, AllowLocalOwn: tc.own, Operator: capabilityOperator(), OperatorReasoningEffort: "high"}, &countedStore{}, NewSecret(strings.Repeat("x", 32)))
+			must(t, err)
+			effort, n := s.options(tc.source)
+			if (effort == "high") != (tc.source == Operator) {
+				t.Fatal("effort crossed sources")
+			}
+			n.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+				if tc.ips == nil {
+					return nil, errors.New("marker")
+				}
+				var ips []netip.Addr
+				for _, ip := range tc.ips {
+					ips = append(ips, netip.MustParseAddr(ip))
+				}
+				return ips, nil
+			}
+			var called atomic.Bool
+			n.dial = func(context.Context, string, string) (net.Conn, error) {
+				called.Store(true)
+				return nil, errors.New("marker")
+			}
+			_, reason, err := s.execute(t.Context(), Choice{capabilityOperator().Model, tc.source}, NewSecret("marker"), sample(), effort, n)
+			if !errors.Is(err, ErrTransport) || called.Load() != tc.dial || (reason == ReasonUnreachable) != (tc.dial || tc.ips == nil) || strings.Contains(fmt.Sprint(err), "marker") {
+				t.Fatal(reason, err)
+			}
+		})
+	}
+}
+
+func TestOwnLocalChecks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := emptyDatabase(t)
+	must(t, Migrate(ctx, p))
+	db := Postgres{runtimePool(t, p, 2)}
+	// An HTTP listener observes TCP connections without accepting a TLS request.
+	var connections atomic.Int32
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	for _, allow := range []bool{false, true} {
+		s, err := New(Config{AllowOwn: true, AllowLocalOwn: allow, AllowLocalOperator: !allow}, db, NewSecret(strings.Repeat("x", 32)))
+		must(t, err)
+		c := Credentials{Model{OpenAI, srv.URL, "demo"}, NewSecret("offline")}
+		if _, err = s.CheckOwnCapability(ctx, "a", c, CapabilityTools, 0); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+		c.Model.Endpoint = strings.Replace(srv.URL, "http:", "https:", 1)
+		must(t, s.Save(ctx, "a", c))
+		if _, err = s.Complete(ctx, "a", sample()); !errors.Is(err, ErrTransport) {
+			t.Fatal(err)
+		}
+		check := func(d Diagnostic, err error) {
+			t.Helper()
+			var want DiagnosticReason
+			if allow {
+				want = ReasonUnclear
+			}
+			if !errors.Is(err, ErrTransport) || d.Source != Own || d.Reason != want {
+				t.Fatal(d, err)
+			}
+		}
+		check(s.CheckCapability(ctx, "a", CapabilityJSONSchema, 0))
+		check(s.CheckOwnCapability(ctx, "a", c, CapabilityTools, 0))
+		if connections.Load() != map[bool]int32{false: 0, true: 3}[allow] {
+			t.Fatal("unexpected connection count", connections.Load())
+		}
 	}
 }

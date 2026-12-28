@@ -257,12 +257,12 @@ func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Requ
 }
 
 type completion struct {
-	result      Result
-	source      Source
-	provider    Provider
-	receipt     string
-	unsupported bool
-	valid       bool
+	result   Result
+	source   Source
+	provider Provider
+	receipt  string
+	reason   DiagnosticReason
+	valid    bool
 }
 
 func (s *Service) complete(ctx context.Context, id string, r Request, draft *Credentials) (completion, error) {
@@ -281,20 +281,13 @@ func (s *Service) complete(ctx context.Context, id string, r Request, draft *Cre
 		return completion{}, err
 	}
 	out := completion{source: c.Source, provider: c.Model.Provider}
-	effort, local := "", s.localOwn
-	if c.Source == Operator {
-		effort, local = s.effort, s.local
-	}
+	effort, n := s.options(c.Source)
 	out.receipt, err = s.admission.reserve(ctx, id, c, r, effort)
 	if err != nil {
 		return out, err
 	}
-	out.result, err = s.execute(ctx, c, key, r, effort, network{local: local})
+	out.result, out.reason, err = s.execute(ctx, c, key, r, effort, n)
 	out.valid = err == nil
-	if errors.Is(err, errUnsupportedFeature) {
-		out.unsupported = true
-		err = ErrProvider
-	}
 	if out.receipt != "" && out.result.Usage.complete() {
 		if e := s.admission.Store.Settle(ctx, id, out.receipt, out.result.Usage); e != nil {
 			err = errors.Join(err, ErrAccounting)
@@ -306,7 +299,14 @@ func (s *Service) complete(ctx context.Context, id string, r Request, draft *Cre
 	return out, err
 }
 
-func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request, effort string, n network) (Result, error) {
+func (s *Service) options(source Source) (string, network) {
+	if source == Operator {
+		return s.effort, network{local: s.local}
+	}
+	return "", network{local: s.allowOwn && s.localOwn}
+}
+
+func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request, effort string, n network) (Result, DiagnosticReason, error) {
 	var err error
 	var result Result
 	if s.executor != nil {
@@ -314,17 +314,25 @@ func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request, 
 	} else {
 		result, err = send(ctx, c.Model, key, r, effort, n)
 	}
+	var evidence *wireFailure
+	errors.As(err, &evidence)
 	err = r.checkResult(result, err)
+	var reason DiagnosticReason
+	if evidence != nil {
+		reason = evidence.reason
+	} else if errors.Is(err, ErrProvider) || errors.Is(err, ErrAnswer) || errors.Is(err, ErrTruncated) || errors.Is(err, ErrRefused) || errors.Is(err, ErrTransport) {
+		reason = ReasonUnclear
+	}
 	if err != nil {
 		result.Answer = ""
 		result.ToolCalls = nil
 	}
-	return result, err
+	return result, reason, err
 }
 
 func (r Request) checkResult(result Result, err error) error {
 	if err != nil {
-		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, errUnsupportedFeature, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
+		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
 			if errors.Is(err, target) {
 				return target
 			}

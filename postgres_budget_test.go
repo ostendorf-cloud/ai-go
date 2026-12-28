@@ -37,7 +37,7 @@ func TestReservationOutcome(t *testing.T) {
 func TestBudgetRace(t *testing.T) {
 	t.Parallel()
 	op := Credentials{Model{OpenAI, "https://operator.example/v1", "test"}, NewSecret("fixture")}
-	_, body := payload(op.Model, sample(), "")
+	_, body := payload(op.Model, sample(), "medium")
 	data, err := json.Marshal(body)
 	must(t, err)
 	exact := int64(len(data) + sample().MaxTokens)
@@ -60,7 +60,7 @@ func TestBudgetRace(t *testing.T) {
 			for _, subject := range []string{"a", tc.second} {
 				policy := tc.policy
 				policy.Store = Postgres{runtimePool(t, p, 1)}
-				s, err := NewWithAdmission(Config{Operator: &op, Executor: script}, nil, Secret{}, policy)
+				s, err := NewWithAdmission(Config{Operator: &op, OperatorReasoningEffort: "medium", Executor: script}, nil, Secret{}, policy)
 				must(t, err)
 				go func() {
 					<-start

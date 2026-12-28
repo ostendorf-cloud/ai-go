@@ -29,11 +29,27 @@ const (
 	Unsupported CapabilityStatus = "unsupported"
 )
 
+// DiagnosticReason identifies evidence callers can translate without provider text.
+type DiagnosticReason string
+
+// Reasons describe this attempt alone. Only ReasonFeatureUnsupported
+// establishes a lack of support for the requested capability.
+const (
+	ReasonKeyRefused         DiagnosticReason = "key_refused"
+	ReasonModelUnknown       DiagnosticReason = "model_unknown"
+	ReasonUnreachable        DiagnosticReason = "unreachable"
+	ReasonFeatureUnsupported DiagnosticReason = "feature_unsupported"
+	ReasonProviderLimit      DiagnosticReason = "provider_limit"
+	ReasonUnclear            DiagnosticReason = "unclear"
+)
+
 // Diagnostic omits request and response content. Source and Provider are
 // empty before selection. Keep ReservationID for reconciliation when present.
 type Diagnostic struct {
-	Capability    Capability
-	Status        CapabilityStatus
+	Capability Capability
+	Status     CapabilityStatus
+	// Reason is empty on success and local errors. Check the error separately.
+	Reason        DiagnosticReason
 	Source        Source
 	Provider      Provider
 	Usage         Usage
@@ -76,17 +92,21 @@ func (s *Service) checkCapability(ctx context.Context, id string, draft *Credent
 	d.Capability = capability
 	r.Messages = []Message{{Role: "user", Content: prompt}}
 	out, err := s.complete(ctx, id, r, draft)
+	d.Reason = out.reason
 	d.Source, d.Provider = out.source, out.provider
 	d.Usage, d.ReservationID = out.result.Usage, out.receipt
 	switch {
-	case out.unsupported:
+	case out.reason == ReasonFeatureUnsupported:
 		d.Status = Unsupported
 	case out.valid && capability.matches(out.result):
 		d.Status = Supported
-	case out.valid && err == nil:
-		err = ErrAnswer
 	case out.valid:
-		err = errors.Join(ErrAnswer, err)
+		d.Reason = ReasonUnclear
+		if err == nil {
+			err = ErrAnswer
+		} else {
+			err = errors.Join(ErrAnswer, err)
+		}
 	}
 	return d, err
 }
