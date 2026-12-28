@@ -76,14 +76,14 @@ func (s *Service) validateOwn(id string, c Credentials) error {
 	return nil
 }
 
-func (s *Service) retainedKey(id string, m Model, old *Record) (Secret, error) {
+func (s *Service) retainedKey(id, supplier string, m Model, old *Record) (Secret, error) {
 	if old == nil || old.model.Provider != m.Provider || old.model.Endpoint != m.Endpoint {
 		return Secret{}, ErrInvalid
 	}
-	return s.open(id, *old)
+	return s.open(id, *old, supplier)
 }
 
-func (s *Service) selectDraft(ctx context.Context, id string, c Credentials) (Choice, Secret, error) {
+func (s *Service) selectDraft(ctx context.Context, id, supplier string, c Credentials) (Choice, Secret, error) {
 	if err := ctx.Err(); err != nil {
 		return Choice{}, Secret{}, err
 	}
@@ -96,7 +96,7 @@ func (s *Service) selectDraft(ctx context.Context, id string, c Credentials) (Ch
 		if err != nil {
 			return Choice{}, Secret{}, err
 		}
-		key, err = s.retainedKey(id, c.Model, old)
+		key, err = s.retainedKey(id, supplier, c.Model, old)
 		if err != nil {
 			return Choice{}, Secret{}, err
 		}
@@ -127,7 +127,7 @@ func (s *Service) save(ctx context.Context, id, supplier string, c Credentials) 
 	return safeStore(ctx, s.store.Edit(ctx, id, func(old *Record) (*Record, error) {
 		m := c.Model
 		if c.Key.get == nil {
-			if _, err := s.retainedKey(id, m, old); err != nil {
+			if _, err := s.retainedKey(id, "", m, old); err != nil {
 				return nil, err
 			}
 			return &Record{m, old.sealed, old.supplier}, nil

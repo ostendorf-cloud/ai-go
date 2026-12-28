@@ -124,7 +124,7 @@ func validText(v string) bool {
 	return v != "" && strings.TrimSpace(v) == v && utf8.ValidString(v) && !strings.ContainsRune(v, 0)
 }
 
-func (s *Service) selectModel(ctx context.Context, id string) (Choice, Secret, error) {
+func (s *Service) selectModel(ctx context.Context, id, supplier string) (Choice, Secret, error) {
 	if err := ctx.Err(); err != nil {
 		return Choice{}, Secret{}, err
 	}
@@ -133,7 +133,7 @@ func (s *Service) selectModel(ctx context.Context, id string) (Choice, Secret, e
 		return Choice{}, Secret{}, err
 	}
 	if r != nil {
-		k, err := s.open(id, *r)
+		k, err := s.open(id, *r, supplier)
 		if err != nil {
 			return Choice{}, Secret{}, err
 		}
@@ -147,6 +147,6 @@ func (s *Service) selectModel(ctx context.Context, id string) (Choice, Secret, e
 
 // Resolve previews the current selection without contacting a provider.
 func (s *Service) Resolve(ctx context.Context, id string) (Choice, error) {
-	c, _, err := s.selectModel(ctx, id)
+	c, _, err := s.selectModel(ctx, id, "")
 	return c, err
 }

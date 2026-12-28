@@ -179,7 +179,7 @@ func TestSettings(t *testing.T) {
 	}
 	own.Key = NewSecret("replacement")
 	must(t, s.Save(ctx, "a", own))
-	_, k, err := s.selectModel(ctx, "a")
+	_, k, err := s.selectModel(ctx, "a", "")
 	must(t, err)
 	if k.value() != "replacement" {
 		t.Fatal("replacement lost")
@@ -228,7 +228,7 @@ func TestSettings(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	c, k, err = s.selectModel(ctx, "a")
+	c, k, err = s.selectModel(ctx, "a", "")
 	must(t, err)
 	if c.Model.Endpoint != "https://m"+k.value()+".example" {
 		t.Fatal("mixed edits")
@@ -303,7 +303,7 @@ func checkSaved(t *testing.T, s *Service, id, supplier string, c Credentials) {
 	if got != supplier || settings != (Settings{c.Model, true}) {
 		t.Fatal("wrong settings or supplier")
 	}
-	choice, key, err := s.selectModel(ctx, id)
+	choice, key, err := s.selectModel(ctx, id, "")
 	must(t, err)
 	if choice != (Choice{c.Model, Own}) || key.value() != c.Key.value() {
 		t.Fatal("wrong selected credential")

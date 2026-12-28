@@ -43,7 +43,10 @@ func (s *Service) aead() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(b)
 }
 
-func (s *Service) open(id string, r Record) (Secret, error) {
+func (s *Service) open(id string, r Record, supplier string) (Secret, error) {
+	if supplier != "" && supplier != r.supplier {
+		return Secret{}, ErrForbidden
+	}
 	a, err := s.aead()
 	if err != nil || r.sealed.get == nil {
 		return Secret{}, ErrKey
