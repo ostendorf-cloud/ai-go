@@ -67,7 +67,7 @@ func TestCapabilityResults(t *testing.T) {
 func TestCapabilityPreflight(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cancelled, cancel := context.WithCancel(ctx)
+	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	expired, stop := context.WithDeadline(ctx, time.Time{})
 	t.Cleanup(stop)
@@ -84,7 +84,7 @@ func TestCapabilityPreflight(t *testing.T) {
 		{"unknown", ctx, "marker", 0, capabilityOperator(), Admission{}, ErrInvalid},
 		{"negative", ctx, CapabilityTools, -1, capabilityOperator(), Admission{}, ErrInvalid},
 		{"missing", ctx, CapabilityTools, 1, nil, Admission{}, ErrNoModel},
-		{"cancel", cancelled, CapabilityTools, 0, capabilityOperator(), Admission{}, context.Canceled},
+		{"cancel", canceled, CapabilityTools, 0, capabilityOperator(), Admission{}, context.Canceled},
 		{"deadline", expired, CapabilityTools, 0, capabilityOperator(), Admission{}, context.DeadlineExceeded},
 		{"denied", ctx, CapabilityTools, 0, capabilityOperator(), Admission{OperatorSubjects: []string{}}, ErrOperatorDenied},
 		{"budget", ctx, CapabilityTools, 0, capabilityOperator(), Admission{OperatorLimit: &n, Store: &ledger{reserveErr: ErrOperatorLimit}}, ErrOperatorLimit},
@@ -117,7 +117,8 @@ func TestCapabilitySelection(t *testing.T) {
 	ctx := t.Context()
 	p := emptyDatabase(t)
 	must(t, Migrate(ctx, p))
-	store := &countedStore{Store: Postgres{runtimePool(t, p, 2)}}
+	db := Postgres{runtimePool(t, p, 2)}
+	store := &countedStore{Store: db}
 	script := &Script{Steps: []Step{{Err: ErrTransport}, {Result: Result{Finish: Finished, Answer: `{"value":7}`}}}}
 	s, err := New(Config{AllowOwn: true, Operator: capabilityOperator(), Executor: script}, store, NewSecret(strings.Repeat("x", 32)))
 	must(t, err)
@@ -131,7 +132,18 @@ func TestCapabilitySelection(t *testing.T) {
 	if _, err = local.CheckCapability(ctx, "a", CapabilityTools, 0); !errors.Is(err, ErrTransport) {
 		t.Fatal(err)
 	}
+	zero := int64(0)
+	limited, err := NewWithAdmission(Config{AllowOwn: true, Operator: capabilityOperator(), Executor: script}, db, NewSecret(strings.Repeat("x", 32)), Admission{OwnLimit: &zero, InstallationLimit: &zero, Store: db})
+	must(t, err)
+	d, err = limited.CheckCapability(ctx, "a", CapabilityTools, 0)
+	if !errors.Is(err, ErrOwnLimit) || d.Source != Own || len(script.Calls) != 1 {
+		t.Fatal(d, err)
+	}
 	must(t, s.Remove(ctx, "a"))
+	d, err = limited.CheckCapability(ctx, "a", CapabilityTools, 0)
+	if !errors.Is(err, ErrInstallationLimit) || d.Source != Operator || len(script.Calls) != 1 {
+		t.Fatal(d, err)
+	}
 	d, err = s.CheckCapability(ctx, "a", CapabilityJSONSchema, 0)
 	if err != nil || d.Source != Operator || d.Provider != OpenAI || store.reads != 3 || len(script.Calls) != 2 {
 		t.Fatal(d, err)
