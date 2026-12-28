@@ -181,11 +181,11 @@ func TestOwnDraft(t *testing.T) {
 	before, err := db.Read(ctx, "a")
 	must(t, err)
 	retained := Credentials{Model: draft.Model}
-	_, k, err := s.selectDraft(ctx, "a", retained)
+	_, k, err := s.selectDraft(ctx, "a", "", retained)
 	if err != nil || k.value() != saved.Key.value() {
 		t.Fatal("wrong retained key")
 	}
-	_, k, err = s.selectDraft(ctx, "a", draft)
+	_, k, err = s.selectDraft(ctx, "a", "", draft)
 	if err != nil || k.value() != draft.Key.value() {
 		t.Fatal("wrong replacement key")
 	}
@@ -250,5 +250,83 @@ func TestDocumentedReasons(t *testing.T) {
 				t.Errorf("%s: check %s", path, reason)
 			}
 		}
+	}
+}
+
+type supplierFixture struct{ calls int }
+
+func (f *supplierFixture) Execute(_ context.Context, c Choice, r Request) (Result, error) {
+	f.calls++
+	path, body := payload(c.Model, r, "")
+	data, err := json.Marshal(body)
+	if err != nil || strings.Contains(fmt.Sprint(c, path, string(data)), "supplier-") {
+		return Result{}, ErrInvalid
+	}
+	return Result{Finish: Finished, Answer: `{"value":7}`}, nil
+}
+
+func TestSupplierCapabilities(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := &countedStore{Store: &opaqueStore{records: make(map[string]*Record)}}
+	fixture := &supplierFixture{}
+	budget := &ledger{own: true}
+	limit := int64(10000)
+	s, err := NewWithAdmission(Config{AllowOwn: true, Operator: capabilityOperator(), Executor: fixture}, store, NewSecret(strings.Repeat("x", 32)), Admission{Store: budget, OwnLimit: &limit})
+	must(t, err)
+	c := *capabilityOperator()
+	draft := Credentials{Model: c.Model}
+	const alice, bob = "supplier-alice", "supplier-bob"
+	check := func(supplier string, want error) {
+		t.Helper()
+		for _, reuse := range []bool{false, true} {
+			reads, calls := store.reads, fixture.calls
+			budget.estimate = 0
+			var d Diagnostic
+			var err error
+			if reuse {
+				d, err = s.CheckOwnCapabilityForSupplier(ctx, "a", supplier, draft, CapabilityJSONSchema, 0)
+			} else {
+				d, err = s.CheckCapabilityForSupplier(ctx, "a", supplier, CapabilityJSONSchema, 0)
+			}
+			if !errors.Is(err, want) || strings.Contains(fmt.Sprint(d, err), "supplier-") {
+				t.Fatal("unexpected diagnostic or error")
+			}
+			if !errors.Is(want, ErrInvalid) {
+				reads++
+			}
+			if store.reads != reads {
+				t.Fatal("unexpected lookup count")
+			}
+			if want != nil {
+				if d.Status != Inconclusive || d.Reason != "" || d.Source != "" || d.ReservationID != "" || budget.estimate != 0 || fixture.calls != calls {
+					t.Fatal("denied check reached admission or dispatch")
+				}
+			} else if d.Status != Supported || d.Source != Own || budget.estimate == 0 || fixture.calls != calls+1 {
+				t.Fatal("missing own request")
+			}
+		}
+	}
+	check("", ErrInvalid)
+	check(" padded", ErrInvalid)
+	must(t, s.Save(ctx, "a", c))
+	check(alice, ErrForbidden)
+	must(t, s.SaveWithSupplier(ctx, "a", alice, c))
+	check(bob, ErrForbidden)
+	check(alice, nil)
+	c.Key = NewSecret("replacement")
+	must(t, s.SaveWithSupplier(ctx, "a", bob, c))
+	check(alice, ErrForbidden)
+	check(bob, nil)
+	reads := store.reads
+	d, err := s.CheckOwnCapabilityForSupplier(ctx, "a", alice, c, CapabilityJSONSchema, 0)
+	must(t, err)
+	if d.Status != Supported || store.reads != reads {
+		t.Fatal("explicit draft read stored key")
+	}
+	d, err = s.CheckCapabilityForSupplier(ctx, "other", alice, CapabilityJSONSchema, 0)
+	must(t, err)
+	if d.Source != Operator || d.Status != Supported {
+		t.Fatal("operator check failed")
 	}
 }

@@ -7,14 +7,26 @@ SELECT set_config('ai.subject_id', sqlc.arg(subject)::text, true);
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(subject)::text, 0));
 
 -- name: Read :one
-SELECT provider, endpoint, model, sealed_key FROM public.ai_models WHERE subject_id = $1;
+SELECT provider, endpoint, model, sealed_key, supplier_id FROM public.ai_models WHERE subject_id = $1;
+
+-- name: ReadForEdit :one
+SELECT provider, endpoint, model, sealed_key, supplier_id FROM public.ai_models WHERE subject_id = $1 FOR UPDATE;
+
+-- name: RemoveForSupplier :exec
+DELETE FROM public.ai_models WHERE subject_id = $1 AND supplier_id = sqlc.arg(supplier)::text;
+
+-- name: RemoveAllForSupplier :exec
+DELETE FROM public.ai_models WHERE supplier_id = sqlc.arg(supplier)::text;
+
+-- name: DisableFiltering :exec
+SELECT set_config('row_security', 'off', true);
 
 -- name: Save :exec
-INSERT INTO public.ai_models(subject_id, provider, endpoint, model, sealed_key)
-VALUES ($1,$2,$3,$4,$5)
+INSERT INTO public.ai_models(subject_id, provider, endpoint, model, sealed_key, supplier_id)
+VALUES ($1,$2,$3,$4,$5,$6)
 ON CONFLICT(subject_id) DO UPDATE SET provider = excluded.provider,
 endpoint = excluded.endpoint, model = excluded.model, sealed_key = excluded.sealed_key,
-updated_at = clock_timestamp() WHERE ai_models.subject_id = $1;
+supplier_id = excluded.supplier_id, updated_at = clock_timestamp() WHERE ai_models.subject_id = $1;
 
 -- name: Remove :exec
 DELETE FROM public.ai_models WHERE subject_id = $1;

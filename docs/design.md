@@ -6,7 +6,7 @@ Authenticate and authorize every subject before calling the service. Use a stabl
 
 Set Config.Operator to a model and credential or leave it nil. With AllowOwn, an existing subject record wins. Without a record the operator wins. With own models disabled, reads ignore records and Save returns ErrForbidden. Remove still deletes a record. With neither source Resolve returns ErrNoModel. Treat a preview as a snapshot. Complete resolves again and never switches on a storage, key or provider error. A paid POST can succeed even if its response is lost. The library never retries it.
 
-Use PostgreSQL 18 or newer for uuidv7(). Run Migrate with a dedicated owner that can create schemas and tables, with public first on the search path. Reserve ai_go_version and ai_rollback for this library. Give the runtime role USAGE on public and only SELECT, INSERT, UPDATE and DELETE on public.ai_models. Revoke CREATE on public from PUBLIC. Use a separate login without ownership, role inheritance from the owner, superuser or BYPASSRLS. Grant no rights on migration metadata or rollback storage. Each Down moves one migration’s tables into a private schema. Migrate restores them. Stop clients before rollback.
+Use PostgreSQL 18 or newer for uuidv7(). Run Migrate with a dedicated owner that can create schemas and tables, with public first on the search path. Reserve ai_go_version and ai_rollback for this library. Give the runtime role USAGE on public and only SELECT, INSERT, UPDATE and DELETE on public.ai_models. Revoke CREATE on public from PUBLIC. Use a separate login without ownership, role inheritance from the owner, superuser or BYPASSRLS. Grant no rights on migration metadata or rollback storage. Each Down reverses one migration. Migrate restores them. Stop clients before rollback.
 
 Each transaction sets ai.subject_id locally and filters by subject. Forced row policies guard against missing predicates. A client with arbitrary SQL can set its own scope. Keep the pool inside trusted code. Keep one random 32 byte sealing key per installation in secret storage and back it up separately. Losing it requires replacing stored credentials. Supply a new credential on creation or when changing provider or endpoint. Omission retains it for model changes.
 
@@ -32,7 +32,7 @@ Use NewWithAdmission with `Admission{OperatorSubjects: []string{"demo"}}` to res
 
 Admission takes three optional `*int64` limits. InstallationLimit covers all operator calls in one installation. OperatorLimit covers one subject’s operator calls. OwnLimit covers one subject’s own calls across model changes, key changes and removal. A nil limit disables that check. Zero blocks positive estimates. Negative limits are invalid. Any enabled limit requires Admission.Store. Use one installation per database and the same policy in every process. Unmetered sources leave no history.
 
-Grant the trusted runtime role SELECT, INSERT and UPDATE on public.ai_operator_totals, public.ai_subject_totals and public.ai_reservations. Withhold DELETE. Only the operator total spans subjects. Reserve ai_budget_rollback for the first Down. The next Down uses ai_rollback for models. Give the runtime role no access to either schema.
+Grant the trusted runtime role SELECT, INSERT and UPDATE on public.ai_operator_totals, public.ai_subject_totals and public.ai_reservations. Withhold DELETE. Only the operator total spans subjects. Reserve ai_budget_rollback for budgets and ai_rollback for models. Give the runtime role no access to either schema.
 
 Before dispatch, the store reserves one token per JSON request byte, including framing and schema, plus MaxTokens. The store checks the installation first. ErrInstallationLimit, ErrOperatorLimit and ErrOwnLimit identify the exhausted allowance. Estimates can differ from provider counts. Settlement refunds unused tokens or books the full overage against the original UTC day, even for refused, truncated or invalid answers. Limits cannot guarantee a billing ceiling.
 
@@ -80,3 +80,28 @@ Use keyed Config and Diagnostic literals. Translate Status first. For Unsupporte
 | `feature_unsupported` | The provider rejected this feature. |
 | `provider_limit` | Check the provider’s rate or usage limit. |
 | `unclear` | The response did not establish support. |
+
+## Track who supplied an own model key
+
+For a shared space, use the space ID as the subject and the authenticated person's account ID as the supplier. Authorize each operation in your app. Both IDs must be stable, nonempty UTF-8 strings without NUL or surrounding whitespace. Matching is exact.
+
+1. Save a new key with `service.SaveWithSupplier(ctx, space, account, credentials)`. Omitting Key retains the key and its original supplier even if someone else edits the model. A replacement through Save clears attribution.
+2. Read both values with `settings, supplier, err := service.SettingsWithSupplier(ctx, space)`. An empty supplier means attribution is unknown or no settings are visible.
+3. Call `service.CheckCapabilityForSupplier(ctx, space, account, ai.CapabilityTools, 0)` or `service.CheckOwnCapabilityForSupplier(ctx, space, account, draft, ai.CapabilityTools, 0)`. Both require a valid account ID. For saved keys, including draft reuse, a missing or different supplier returns ErrForbidden before any charge or request. Explicit draft keys and operator models follow the ordinary checks.
+
+Older rows remain usable through the original calls. Supplier checks reject those keys and supplier cleanup leaves them in place. Authorize a replacement with SaveWithSupplier or remove the subject's model with Remove. Custom stores can read Record.SupplierID when implementing cleanup.
+
+## Remove models on departure
+
+Block further saves by the departing person and wait for pending writes. Authorize cleanup separately. Both operations work with own models disabled. Repeating them succeeds. They preserve budgets and keys replaced by another supplier.
+
+- When someone leaves a space, call `store.RemoveForSupplier(ctx, space, account)` on the runtime Postgres store.
+- When deleting an account, call `cleanup.RemoveAllForSupplier(ctx, account)` on `cleanup := ai.PostgresCleanup{Pool: cleanupPool}`.
+
+Keep cleanupPool isolated from runtime code. Use a dedicated BYPASSRLS login without ownership, superuser status, inherited permissions or unrelated access. Grant only USAGE on public, DELETE on public.ai_models and SELECT (supplier_id) on that table. The transaction sets row_security off locally so unintended policy filtering fails.
+
+## Deploy and roll back attribution
+
+Run Migrate before deploying the new clients. Stop all v0.2.0 writers before saving attribution. They can replace a key without clearing its previous supplier. Grant the cleanup privileges after migration.
+
+Stop clients before rollback. The first Down drops the index. The second saves known suppliers in the private owner-only schema ai_supplier_rollback and drops the column. Further calls move budgets and then models. Run Migrate to restore. Only the same model ID with unchanged sealed key bytes recovers its supplier. Reapply the column grant before restarting cleanup.
