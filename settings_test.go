@@ -233,3 +233,29 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOperatorSettings(t *testing.T) {
+	t.Parallel()
+	key := NewSecret("offline")
+	for _, tc := range []struct {
+		name  string
+		p     Provider
+		k     Secret
+		level string
+		ok    bool
+	}{
+		{"default", OpenAI, Secret{}, "", true}, {"empty", OpenAI, NewSecret(""), "", false}, {"required", Claude, Secret{}, "", false},
+		{"none", OpenAI, key, "none", true}, {"minimal", OpenAI, key, "minimal", true}, {"unknown", OpenAI, key, "HIGH", false},
+		{"claude none", Claude, key, "none", false}, {"claude max", Claude, key, "max", true}, {"claude xhigh", Claude, key, "xhigh", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(Config{Operator: &Credentials{Model{tc.p, "https://model.example", "demo"}, tc.k}, OperatorReasoningEffort: tc.level}, nil, Secret{})
+			if tc.ok && err != nil || !tc.ok && !errors.Is(err, ErrInvalid) {
+				t.Fatal(err)
+			}
+		})
+	}
+	if _, err := New(Config{OperatorReasoningEffort: "low"}, nil, Secret{}); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}

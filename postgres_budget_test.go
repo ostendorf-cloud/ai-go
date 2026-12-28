@@ -37,7 +37,7 @@ func TestReservationOutcome(t *testing.T) {
 func TestBudgetRace(t *testing.T) {
 	t.Parallel()
 	op := Credentials{Model{OpenAI, "https://operator.example/v1", "test"}, NewSecret("fixture")}
-	_, body := payload(op.Model, sample())
+	_, body := payload(op.Model, sample(), "")
 	data, err := json.Marshal(body)
 	must(t, err)
 	exact := int64(len(data) + sample().MaxTokens)
@@ -206,7 +206,7 @@ func TestOwnBudget(t *testing.T) {
 	store := Postgres{runtimePool(t, p, 1)}
 	op := Credentials{Model{OpenAI, "https://operator.example/v1", "test"}, NewSecret("fixture")}
 	own := Credentials{Model{Claude, "https://own.example/v1", "own"}, NewSecret("fixture")}
-	_, body := payload(own.Model, sample())
+	_, body := payload(own.Model, sample(), "")
 	data, err := json.Marshal(body)
 	must(t, err)
 	limit := int64(len(data) + sample().MaxTokens)

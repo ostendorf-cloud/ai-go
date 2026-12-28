@@ -274,11 +274,15 @@ func (s *Service) complete(ctx context.Context, id string, r Request) (completio
 		return completion{}, err
 	}
 	out := completion{source: c.Source, provider: c.Model.Provider}
-	out.receipt, err = s.admission.reserve(ctx, id, c, r)
+	effort, local := "", s.localOwn
+	if c.Source == Operator {
+		effort, local = s.effort, s.local
+	}
+	out.receipt, err = s.admission.reserve(ctx, id, c, r, effort)
 	if err != nil {
 		return out, err
 	}
-	out.result, err = s.execute(ctx, c, key, r)
+	out.result, err = s.execute(ctx, c, key, r, effort, network{local: local})
 	out.valid = err == nil
 	if errors.Is(err, errUnsupportedFeature) {
 		out.unsupported = true
@@ -295,13 +299,13 @@ func (s *Service) complete(ctx context.Context, id string, r Request) (completio
 	return out, err
 }
 
-func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request) (Result, error) {
+func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request, effort string, n network) (Result, error) {
 	var err error
 	var result Result
 	if s.executor != nil {
 		result, err = s.executor.Execute(ctx, c, r)
 	} else {
-		result, err = send(ctx, c.Model, key, r, network{local: c.Source == Operator && s.local})
+		result, err = send(ctx, c.Model, key, r, effort, n)
 	}
 	err = r.checkResult(result, err)
 	if err != nil {

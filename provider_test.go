@@ -225,7 +225,7 @@ func TestInterrupted(t *testing.T) {
 				}
 				return nil, cause
 			}}
-			_, err := send(ctx, Model{p, "http://127.0.0.1", "test"}, NewSecret("offline"), sample(), n)
+			_, err := send(ctx, Model{p, "http://127.0.0.1", "test"}, NewSecret("offline"), sample(), "", n)
 			cancel()
 			if !errors.Is(err, cause) {
 				t.Fatalf("expected %v, got %v", cause, err)
@@ -244,7 +244,7 @@ func TestLocalHTTPResolution(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
 	}, dial: func(context.Context, string, string) (net.Conn, error) { dials.Add(1); return nil, ErrTransport }}
 	for _, scheme := range []string{"http", "http", "https"} {
-		_, err := send(t.Context(), Model{Claude, scheme + "://model.example:8443", "test"}, NewSecret("offline"), sample(), n)
+		_, err := send(t.Context(), Model{Claude, scheme + "://model.example:8443", "test"}, NewSecret("offline"), sample(), "", n)
 		if !errors.Is(err, ErrTransport) {
 			t.Fatal(err)
 		}
@@ -583,8 +583,8 @@ func TestCapabilityHTTP(t *testing.T) {
 	}{
 		{"schema", OpenAI, CapabilityJSONSchema, 200, `"choices":[{"finish_reason":"stop","message":{"content":"{\"value\":7}"}}]`, Supported, nil},
 		{"tool", OpenAI, CapabilityTools, 200, `"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"marker","type":"function","function":{"name":"record_value","arguments":"{\"value\":7}"}}]}}]`, Supported, nil},
-		{"claude schema", Claude, CapabilityJSONSchema, 200, `"stop_reason":"end_turn","content":[{"type":"text","text":"{\"value\":7}"}]`, Supported, nil},
-		{"claude tool", Claude, CapabilityTools, 200, `"stop_reason":"tool_use","content":[{"type":"tool_use","id":"marker","name":"record_value","input":{"value":7}}]`, Supported, nil},
+		{"claude schema", Claude, CapabilityJSONSchema, 200, `"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"marker"},{"type":"text","text":"{\"value\":7}"}]`, Supported, nil},
+		{"claude tool", Claude, CapabilityTools, 200, `"stop_reason":"tool_use","content":[{"type":"redacted_thinking","data":"marker"},{"type":"tool_use","id":"marker","name":"record_value","input":{"value":7}}]`, Supported, nil},
 		{"unsupported tools", OpenAI, CapabilityTools, 400, rejection, Unsupported, ErrProvider},
 		{"unsupported schema", OpenAI, CapabilityJSONSchema, 400, `"error":{"type":"invalid_request_error","code":"unsupported_value","param":"response_format.type"}`, Unsupported, ErrProvider},
 		{"other parameter", OpenAI, CapabilityJSONSchema, 400, rejection, Inconclusive, ErrProvider},
@@ -613,6 +613,16 @@ func TestCapabilityHTTP(t *testing.T) {
 				}
 				usage = `"usage":{"input_tokens":0}`
 			}
+			effort := "none"
+			if tc.provider == Claude {
+				effort = "high"
+				option = strings.Replace(option, `"output_config":{`, `"output_config":{"effort":"high",`, 1)
+				if tc.feature == CapabilityTools {
+					option += `,"output_config":{"effort":"high"}`
+				}
+			} else {
+				option += `,"reasoning_effort":"none"`
+			}
 			var expected object
 			must(t, json.Unmarshal([]byte(fmt.Sprintf(`{"model":"demo","messages":[{"role":"user","content":%q}],%q:%d,%s}`, prompt, limit, effective, option)), &expected))
 			var calls atomic.Int32
@@ -620,6 +630,9 @@ func TestCapabilityHTTP(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				size.Store(r.ContentLength)
+				if _, ok := r.Header["Authorization"]; ok {
+					t.Error("unexpected authorization")
+				}
 				var got object
 				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, expected) {
 					t.Error("unexpected capability payload")
@@ -634,7 +647,10 @@ func TestCapabilityHTTP(t *testing.T) {
 				l.settleErr = ErrSettlementConflict
 			}
 			op := Credentials{Model{tc.provider, srv.URL + "/v1", "demo"}, NewSecret("marker")}
-			s, err := NewWithAdmission(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: l, OperatorLimit: &n})
+			if tc.provider == OpenAI {
+				op.Key = Secret{}
+			}
+			s, err := NewWithAdmission(Config{Operator: &op, OperatorReasoningEffort: effort, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: l, OperatorLimit: &n})
 			must(t, err)
 			d, err := s.CheckCapability(t.Context(), "a", tc.feature, requested)
 			if tc.status == Unsupported && (!errors.Is(err, ErrAccounting) || !errors.Is(err, ErrSettlementConflict)) {

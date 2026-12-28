@@ -68,7 +68,12 @@ type Credentials struct {
 
 // Config selects the installation default and optional execution override.
 type Config struct {
-	Operator           *Credentials
+	// Operator may omit Key only for OpenAI-compatible endpoints.
+	Operator *Credentials
+	// OperatorReasoningEffort selects a provider level. Empty uses the model default.
+	OperatorReasoningEffort string
+	// AllowLocalOwn permits private and loopback HTTPS destinations with AllowOwn.
+	AllowLocalOwn      bool
 	AllowOwn           bool
 	AllowLocalOperator bool
 	Executor           Executor
@@ -76,23 +81,38 @@ type Config struct {
 
 // Service selects models and executes completion requests.
 type Service struct {
-	operator        *Credentials
-	allowOwn, local bool
-	store           Store
-	key             Secret
-	executor        Executor
-	admission       Admission
+	operator                  *Credentials
+	allowOwn, local, localOwn bool
+	effort                    string
+	store                     Store
+	key                       Secret
+	executor                  Executor
+	admission                 Admission
 }
 
 // New copies operator settings. Own models require a store and a 32 byte key.
 func New(c Config, store Store, key Secret) (*Service, error) {
-	s := &Service{allowOwn: c.AllowOwn, local: c.AllowLocalOperator, store: store, key: key, executor: c.Executor}
+	s := &Service{allowOwn: c.AllowOwn, local: c.AllowLocalOperator, localOwn: c.AllowLocalOwn, effort: c.OperatorReasoningEffort, store: store, key: key, executor: c.Executor}
 	if c.AllowOwn && (store == nil || len(key.value()) != 32) {
 		return nil, ErrInvalid
 	}
+	if s.effort != "" {
+		if c.Operator == nil {
+			return nil, ErrInvalid
+		}
+		switch s.effort {
+		case "low", "medium", "high", "xhigh", "max":
+		case "none", "minimal":
+			if c.Operator.Model.Provider != OpenAI {
+				return nil, ErrInvalid
+			}
+		default:
+			return nil, ErrInvalid
+		}
+	}
 	if c.Operator != nil {
 		op := *c.Operator
-		if !validModel(op.Model, s.local) || !validKey(op.Key) {
+		if !validModel(op.Model, s.local) || (op.Model.Provider != OpenAI || op.Key.get != nil) && !validKey(op.Key) {
 			return nil, ErrInvalid
 		}
 		s.operator = &op

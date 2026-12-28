@@ -27,7 +27,7 @@ func (s *Schema) definition() object {
 	return object{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 }
 
-func payload(m Model, r Request) (string, object) {
+func payload(m Model, r Request, effort string) (string, object) {
 	body := object{"model": m.Name}
 	var tools []object
 	for _, tool := range r.Tools {
@@ -51,10 +51,20 @@ func payload(m Model, r Request) (string, object) {
 			r.Messages = r.Messages[1:]
 		}
 		body["messages"] = claudeMessages(r.Messages)
+		config := object{}
 		if r.Schema != nil {
-			body["output_config"] = object{"format": object{"type": "json_schema", "schema": r.Schema.definition()}}
+			config["format"] = object{"type": "json_schema", "schema": r.Schema.definition()}
+		}
+		if effort != "" {
+			config["effort"] = effort
+		}
+		if len(config) > 0 {
+			body["output_config"] = config
 		}
 		return "/messages", body
+	}
+	if effort != "" {
+		body["reasoning_effort"] = effort
 	}
 	body["messages"] = openAIMessages(r.Messages)
 	body["max_completion_tokens"] = r.MaxTokens
@@ -129,8 +139,8 @@ func failure(ctx context.Context, err error) error {
 	return ErrTransport
 }
 
-func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result, error) {
-	suffix, body := payload(m, r)
+func send(ctx context.Context, m Model, k Secret, r Request, effort string, n network) (Result, error) {
+	suffix, body := payload(m, r, effort)
 	data, err := json.Marshal(body)
 	if err != nil {
 		return Result{}, ErrInvalid
@@ -143,7 +153,7 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	if m.Provider == Claude {
 		req.Header.Set("x-api-key", k.value())
 		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
+	} else if k.get != nil {
 		req.Header.Set("Authorization", "Bearer "+k.value())
 	}
 	n.plaintext = req.URL.Scheme == "http"
@@ -239,6 +249,9 @@ func decode(p Provider, b []byte) (Result, error) {
 			}
 			var text strings.Builder
 			for _, part := range parts {
+				if part.Type == "thinking" || part.Type == "redacted_thinking" {
+					continue
+				}
 				if part.Type == "tool_use" {
 					r.ToolCalls = append(r.ToolCalls, ToolCall{ID: part.ID, Name: part.Name, Arguments: part.Input})
 					continue
