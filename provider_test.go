@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,7 +31,7 @@ func TestProviders(t *testing.T) {
 				t.Parallel()
 				var calls atomic.Int32
 				r := sample()
-				r.Messages = append([]Message{{"system", "instructions"}}, r.Messages...)
+				r.Messages = append([]Message{{Role: "system", Content: "instructions"}}, r.Messages...)
 				if tc.name == "schema" || tc.name == "mismatch" {
 					r.Schema = &Schema{"data", map[string]string{"ok": "boolean"}}
 				}
@@ -296,5 +297,261 @@ func TestWrappedErrors(t *testing.T) {
 		must(t, err)
 		_, err = s.Complete(t.Context(), "a", sample())
 		check(err, want)
+	}
+}
+
+func TestToolTurns(t *testing.T) {
+	t.Parallel()
+	first := ToolCall{ID: "a", Name: "ping", Arguments: json.RawMessage(`{}`)}
+	second := ToolCall{ID: "b", Name: "read", Arguments: json.RawMessage(`{"n":9007199254740993}`)}
+	steps := []Step{
+		{Result: Result{Finish: ToolRequested, ToolCalls: []ToolCall{first}, Usage: Usage{Input: new(0)}}},
+		{Result: Result{Finish: ToolRequested, Answer: "more", ToolCalls: []ToolCall{first, second}, Usage: Usage{new(3), new(1)}}},
+		{Result: Result{Finish: Finished, Answer: `{"ok":true}`}},
+		{Result: Result{Finish: Finished, Answer: `{"ok":1}`, Usage: Usage{Output: new(0)}}},
+	}
+	for _, p := range []Provider{OpenAI, Claude, "script"} {
+		t.Run(string(p), func(t *testing.T) {
+			op := Credentials{Model{OpenAI, "https://model.example/v1", "demo"}, NewSecret("offline")}
+			script := &Script{Steps: steps}
+			cfg := Config{Operator: &op, Executor: script}
+			var requests atomic.Int32
+			if p != "script" {
+				responses := []string{
+					`{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"type":"function","id":"a","function":{"name":"ping","arguments":"{}"}}]}}],"usage":{"prompt_tokens":0}}`,
+					`{"choices":[{"finish_reason":"tool_calls","message":{"content":"more","tool_calls":[{"type":"function","id":"a","function":{"name":"ping","arguments":"{}"}},{"type":"function","id":"b","function":{"name":"read","arguments":"{\"n\":9007199254740993}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`,
+					`{"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":true}"}}]}`,
+					`{"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":1}"}}],"usage":{"completion_tokens":0}}`,
+				}
+				if p == Claude {
+					responses = []string{
+						`{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"a","name":"ping","input":{}}],"usage":{"input_tokens":0}}`,
+						`{"stop_reason":"tool_use","content":[{"type":"text","text":"mo"},{"type":"tool_use","id":"a","name":"ping","input":{}},{"type":"text","text":"re"},{"type":"tool_use","id":"b","name":"read","input":{"n":9007199254740993}}],"usage":{"input_tokens":3,"output_tokens":1}}`,
+						`{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"ok\":true}"}]}`,
+						`{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"ok\":1}"}],"usage":{"output_tokens":0}}`,
+					}
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					i := int(requests.Add(1)) - 1
+					if i >= len(responses) {
+						t.Error("unexpected attempt")
+						return
+					}
+					var body object
+					d := json.NewDecoder(req.Body)
+					d.UseNumber()
+					if err := d.Decode(&body); err != nil {
+						t.Error(err)
+						return
+					}
+					checkReplay(t, p, i, body)
+					_, _ = fmt.Fprint(w, responses[i])
+				}))
+				t.Cleanup(srv.Close)
+				op.Model = Model{p, srv.URL, "demo"}
+				cfg.Executor = nil
+				cfg.AllowLocalOperator = true
+			}
+			s, err := New(cfg, nil, Secret{})
+			must(t, err)
+			r := sample()
+			r.Schema = &Schema{"answer", map[string]string{"ok": "boolean"}}
+			r.Tools = []Tool{{Name: "ping", Description: "Check"}, {Name: "read", Fields: map[string]string{"n": "integer"}}}
+			r.Messages = append([]Message{{Role: "system", Content: "rules"}}, r.Messages...)
+			for i, step := range steps {
+				got, err := s.Complete(t.Context(), "a", r)
+				want := step.Result
+				if i == 3 {
+					if !errors.Is(err, ErrAnswer) {
+						t.Fatal(err)
+					}
+					want.Answer = ""
+				} else {
+					must(t, err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("turn %d got %+v want %+v", i, got, want)
+				}
+				if got.Finish == ToolRequested {
+					r.Messages = append(r.Messages, Message{Role: "assistant", Content: got.Answer, ToolCalls: got.ToolCalls})
+					for j := len(got.ToolCalls) - 1; j >= 0; j-- {
+						id := got.ToolCalls[j].ID
+						r.Messages = append(r.Messages, Message{Role: "tool", ToolCallID: id, Content: "reply " + id})
+					}
+					if i == 1 {
+						r.Tools = nil
+						r.Messages = append(r.Messages, Message{Role: "user", Content: "finish"})
+					}
+				}
+			}
+			if len(script.Calls)+int(requests.Load()) != len(steps) {
+				t.Fatal("wrong attempt count")
+			}
+		})
+	}
+}
+
+func checkReplay(t *testing.T, p Provider, i int, body object) {
+	t.Helper()
+	check := func(key, want string) {
+		t.Helper()
+		var expected any
+		d := json.NewDecoder(strings.NewReader(want))
+		d.UseNumber()
+		if err := d.Decode(&expected); err != nil {
+			t.Error(err)
+			return
+		}
+		if !reflect.DeepEqual(body[key], expected) {
+			t.Errorf("%s got %v want %v", key, body[key], expected)
+		}
+	}
+	if i < 2 {
+		if p == Claude {
+			check("tools", `[{"name":"ping","description":"Check","input_schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},{"name":"read","description":"","input_schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}]`)
+		} else {
+			check("tools", `[{"type":"function","function":{"name":"ping","description":"Check","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},{"type":"function","function":{"name":"read","description":"","parameters":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}}]`)
+		}
+		return
+	}
+	if _, ok := body["tools"]; ok {
+		t.Error("unexpected tools")
+	}
+	if p == Claude {
+		check("system", `"rules"`)
+		check("messages", `[
+ {"role":"user","content":"sentinel-prompt"},
+ {"role":"assistant","content":[{"type":"tool_use","name":"ping","id":"a","input":{}}]},
+ {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"reply a"}]},
+ {"role":"assistant","content":[{"type":"text","text":"more"},{"type":"tool_use","id":"a","name":"ping","input":{}},{"type":"tool_use","id":"b","name":"read","input":{"n":9007199254740993}}]},
+ {"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"reply b"},{"type":"tool_result","tool_use_id":"a","content":"reply a"},{"type":"text","text":"finish"}]}]`)
+	} else {
+		check("messages", `[
+ {"role":"system","content":"rules"},{"role":"user","content":"sentinel-prompt"},
+ {"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"ping","arguments":"{}"}}]},
+ {"role":"tool","content":"reply a","tool_call_id":"a"},
+ {"role":"assistant","content":"more","tool_calls":[{"id":"a","type":"function","function":{"name":"ping","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"read","arguments":"{\"n\":9007199254740993}"}}]},
+ {"role":"tool","content":"reply b","tool_call_id":"b"},{"role":"tool","content":"reply a","tool_call_id":"a"},{"role":"user","content":"finish"}]`)
+	}
+}
+
+func TestInvalidToolHistory(t *testing.T) {
+	t.Parallel()
+	script := &Script{Steps: []Step{{Result: Result{Finish: Finished, Answer: "unused"}}}}
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
+	t.Cleanup(srv.Close)
+	op := Credentials{Model{OpenAI, srv.URL, "demo"}, NewSecret("offline")}
+	var services []*Service
+	for _, exec := range []Executor{nil, script} {
+		s, err := New(Config{Operator: &op, AllowLocalOperator: true, Executor: exec}, nil, Secret{})
+		must(t, err)
+		services = append(services, s)
+	}
+	user := sample().Messages[0]
+	call := ToolCall{ID: "x", Name: "ping", Arguments: json.RawMessage(`{}`)}
+	assistant := Message{Role: "assistant", ToolCalls: []ToolCall{call}}
+	reply := Message{Role: "tool", ToolCallID: "x", Content: "ok"}
+	for name, messages := range map[string][]Message{
+		"orphan": {reply}, "missing": {assistant}, "interrupted": {assistant, user, reply},
+		"duplicate": {assistant, reply, reply}, "unknown": {assistant, {Role: "tool", Content: "ok", ToolCallID: "y"}},
+		"empty":           {assistant, {Role: "tool", ToolCallID: "x", Content: " "}},
+		"misplaced":       {{Role: "user", ToolCallID: "x", Content: "ok"}},
+		"user calls":      {{Role: "user", ToolCalls: assistant.ToolCalls}, reply},
+		"duplicate calls": {{Role: "assistant", ToolCalls: []ToolCall{call, call}}, reply},
+		"bad object":      {{Role: "assistant", ToolCalls: []ToolCall{{ID: "x", Name: "ping", Arguments: json.RawMessage(`{}{}`)}}}, reply},
+		"bad role":        {{Role: "unknown", Content: "ok"}, user},
+		"late system":     {user, {Role: "system", Content: "rules"}, user},
+		"assistant end":   {{Role: "assistant", Content: "ok"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, s := range services {
+				if _, err := s.Complete(t.Context(), "a", Request{Messages: messages, MaxTokens: 10}); !errors.Is(err, ErrInvalid) {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	for name, tools := range map[string][]Tool{
+		"name": {{Name: "bad name"}}, "description": {{Name: "ping", Description: "\xff"}}, "duplicate name": {{Name: "ping"}, {Name: "ping"}},
+		"kind": {{Name: "ping", Fields: map[string]string{"x": "array"}}}, "key": {{Name: "ping", Fields: map[string]string{"": "integer"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := sample()
+			r.Tools = tools
+			for _, s := range services {
+				if _, err := s.Complete(t.Context(), "a", r); !errors.Is(err, ErrInvalid) {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	if attempts.Load() != 0 || len(script.Steps) != 1 {
+		t.Fatal("invalid request reached provider")
+	}
+}
+
+func TestUnusableCalls(t *testing.T) {
+	t.Parallel()
+	good := ToolCall{ID: "x", Name: "ping", Arguments: json.RawMessage(`{}`)}
+	calls := []ToolCall{good}
+	for _, tc := range []struct {
+		name          string
+		finish        Finish
+		calls         []ToolCall
+		failure, want error
+	}{
+		{"missing", ToolRequested, nil, nil, ErrAnswer},
+		{"wrong finish", Finished, calls, nil, ErrAnswer},
+		{"blank", ToolRequested, []ToolCall{{" ", "ping", good.Arguments}}, nil, ErrAnswer},
+		{"duplicate", ToolRequested, []ToolCall{good, good}, nil, ErrAnswer},
+		{"unknown", ToolRequested, []ToolCall{good, {"y", "other", good.Arguments}}, nil, ErrAnswer},
+		{"array", ToolRequested, []ToolCall{{"x", "ping", json.RawMessage(`[]`)}}, nil, ErrAnswer},
+		{"malformed", ToolRequested, []ToolCall{{"x", "ping", json.RawMessage(`{`)}}, nil, ErrAnswer},
+		{"refused", Refused, calls, nil, ErrRefused},
+		{"truncated", Truncated, calls, nil, ErrTruncated},
+		{"executor", ToolRequested, calls, errors.New("private"), ErrProvider},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := Credentials{Model{Claude, "https://model.example", "demo"}, NewSecret("offline")}
+			script := &Script{Steps: []Step{{Result: Result{Answer: "private", Finish: tc.finish, ToolCalls: tc.calls, Usage: Usage{Input: new(4)}}, Err: tc.failure}}}
+			s, err := New(Config{Operator: &op, Executor: script}, nil, Secret{})
+			must(t, err)
+			r := sample()
+			r.Tools = []Tool{{Name: "ping"}}
+			got, err := s.Complete(t.Context(), "a", r)
+			if !errors.Is(err, tc.want) || got.Answer != "" || got.ToolCalls != nil || got.Usage.Input == nil || *got.Usage.Input != 4 || got.Usage.Output != nil || strings.Contains(err.Error(), "private") {
+				t.Fatal("incorrect failure", err)
+			}
+		})
+	}
+}
+
+func TestMalformedWireCalls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		p    Provider
+		body string
+	}{
+		{"unsupported", OpenAI, `{"choices":[{"finish_reason":"tool_calls","message":{"content":"private","tool_calls":[{"id":"x","type":"custom","function":{"name":"ping","arguments":"{}"}}]}}],"usage":{"completion_tokens":2}}`},
+		{"object", OpenAI, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"x","type":"function","function":{"name":"ping","arguments":{}}}]}}],"usage":{"completion_tokens":2}}`},
+		{"block", Claude, `{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"x","name":"ping","input":{}},{"type":"other"}],"usage":{"output_tokens":2}}`},
+		{"invalid UTF-8", Claude, `{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"` + "\xff" + `","name":"ping","input":{}}],"usage":{"output_tokens":2}}`},
+		{"null", Claude, `{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"x","name":"ping","input":null}],"usage":{"output_tokens":2}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, tc.body) }))
+			t.Cleanup(srv.Close)
+			op := Credentials{Model{tc.p, srv.URL, "demo"}, NewSecret("offline")}
+			s, err := New(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{})
+			must(t, err)
+			r := sample()
+			r.Tools = []Tool{{Name: "ping"}}
+			got, err := s.Complete(t.Context(), "a", r)
+			if !errors.Is(err, ErrAnswer) || got.Answer != "" || got.ToolCalls != nil || got.Usage.Input != nil || got.Usage.Output == nil || *got.Usage.Output != 2 {
+				t.Fatal("incorrect failure", err)
+			}
+		})
 	}
 }

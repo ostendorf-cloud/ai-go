@@ -107,7 +107,7 @@ func TestScope(t *testing.T) {
 }
 
 func sample() Request {
-	return Request{Messages: []Message{{"user", "sentinel-prompt"}}, MaxTokens: 10}
+	return Request{Messages: []Message{{Role: "user", Content: "sentinel-prompt"}}, MaxTokens: 10}
 }
 
 func TestSettings(t *testing.T) {
