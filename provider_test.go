@@ -562,3 +562,97 @@ func TestMalformedWireCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestCapabilityHTTP(t *testing.T) {
+	t.Parallel()
+	const schema = `{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"],"additionalProperties":false}`
+	const format = `"response_format":{"type":"json_schema","json_schema":{"name":"sample","strict":true,"schema":` + schema + `}}`
+	const config = `"output_config":{"format":{"type":"json_schema","schema":` + schema + `}}`
+	const function = `"name":"record_value","description":"Record an integer.",`
+	const tools = `"tools":[{"type":"function","function":{` + function + `"parameters":` + schema + `}}]`
+	const claudeTools = `"tools":[{` + function + `"input_schema":` + schema + `}]`
+	const rejection = `"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"tools","message":"marker"}`
+	for _, tc := range []struct {
+		name     string
+		provider Provider
+		feature  Capability
+		code     int
+		response string
+		status   CapabilityStatus
+		want     error
+	}{
+		{"schema", OpenAI, CapabilityJSONSchema, 200, `"choices":[{"finish_reason":"stop","message":{"content":"{\"value\":7}"}}]`, Supported, nil},
+		{"tool", OpenAI, CapabilityTools, 200, `"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"marker","type":"function","function":{"name":"record_value","arguments":"{\"value\":7}"}}]}}]`, Supported, nil},
+		{"claude schema", Claude, CapabilityJSONSchema, 200, `"stop_reason":"end_turn","content":[{"type":"text","text":"{\"value\":7}"}]`, Supported, nil},
+		{"claude tool", Claude, CapabilityTools, 200, `"stop_reason":"tool_use","content":[{"type":"tool_use","id":"marker","name":"record_value","input":{"value":7}}]`, Supported, nil},
+		{"unsupported tools", OpenAI, CapabilityTools, 400, rejection, Unsupported, ErrProvider},
+		{"unsupported schema", OpenAI, CapabilityJSONSchema, 400, `"error":{"type":"invalid_request_error","code":"unsupported_value","param":"response_format.type"}`, Unsupported, ErrProvider},
+		{"other parameter", OpenAI, CapabilityJSONSchema, 400, rejection, Inconclusive, ErrProvider},
+		{"unknown code", OpenAI, CapabilityTools, 400, `"error":{"type":"invalid_request_error","code":"other","param":"tools","message":"tools unsupported"}`, Inconclusive, ErrProvider},
+		{"auth", OpenAI, CapabilityTools, 401, rejection, Inconclusive, ErrProvider},
+		{"rate", OpenAI, CapabilityTools, 429, rejection, Inconclusive, ErrProvider},
+		{"generic", Claude, CapabilityTools, 400, `"error":{"type":"invalid_request_error","message":"tools unsupported"}`, Inconclusive, ErrProvider},
+		{"malformed", OpenAI, CapabilityJSONSchema, 200, `"choices":"marker"`, Inconclusive, ErrAnswer},
+		{"refusal", Claude, CapabilityJSONSchema, 200, `"stop_reason":"refusal","content":"marker"`, Inconclusive, ErrRefused},
+		{"partial", OpenAI, CapabilityTools, 200, `"choices":[{"finish_reason":"length","message":{"content":"marker"}}]`, Inconclusive, ErrTruncated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prompt := "Return a JSON object with only the integer field value set to 7."
+			option, limit, requested, effective := format, "max_completion_tokens", 0, 1024
+			usage := `"usage":{"prompt_tokens":0,"completion_tokens":9}`
+			if tc.feature == CapabilityTools {
+				prompt = "Call record_value exactly once with the integer value 7."
+				option, requested, effective = tools, 315, 315
+			}
+			if tc.provider == Claude {
+				limit = "max_tokens"
+				option = config
+				if tc.feature == CapabilityTools {
+					option = claudeTools
+				}
+				usage = `"usage":{"input_tokens":0}`
+			}
+			var expected object
+			must(t, json.Unmarshal([]byte(fmt.Sprintf(`{"model":"demo","messages":[{"role":"user","content":%q}],%q:%d,%s}`, prompt, limit, effective, option)), &expected))
+			var calls atomic.Int32
+			var size atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				size.Store(r.ContentLength)
+				var got object
+				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, expected) {
+					t.Error("unexpected capability payload")
+				}
+				w.WriteHeader(tc.code)
+				_, _ = fmt.Fprintf(w, "{%s,%s}", usage, tc.response)
+			}))
+			t.Cleanup(srv.Close)
+			n := int64(10000)
+			l := &ledger{}
+			if tc.status == Unsupported {
+				l.settleErr = ErrSettlementConflict
+			}
+			op := Credentials{Model{tc.provider, srv.URL + "/v1", "demo"}, NewSecret("marker")}
+			s, err := NewWithAdmission(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: l, OperatorLimit: &n})
+			must(t, err)
+			d, err := s.CheckCapability(t.Context(), "a", tc.feature, requested)
+			if tc.status == Unsupported && (!errors.Is(err, ErrAccounting) || !errors.Is(err, ErrSettlementConflict)) {
+				t.Fatal(err)
+			}
+			if !errors.Is(err, tc.want) || d.Status != tc.status || d.Capability != tc.feature || d.Provider != tc.provider || d.Source != Operator || d.ReservationID != "hold" || calls.Load() != 1 || l.estimate != size.Load()+int64(effective) {
+				t.Fatal(d, err, l.estimate)
+			}
+			if d.Usage.Input == nil || *d.Usage.Input != 0 || strings.Contains(fmt.Sprintf("%+v %v", d, err), "marker") {
+				t.Fatal(d, err)
+			}
+			if tc.provider == Claude {
+				if d.Usage.Output != nil || l.settlements != 0 {
+					t.Fatal(d)
+				}
+			} else if d.Usage.Output == nil || *d.Usage.Output != 9 || l.settlements != 1 {
+				t.Fatal(d)
+			}
+		})
+	}
+}

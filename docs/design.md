@@ -40,9 +40,15 @@ Keep the ID from CompleteWithReservation with the authorized subject. An empty I
 
 If usage is incomplete, the hold stays open without expiry. Once both counts are reliable, call BudgetStore.Settle with a fresh context, the same subject and ID and both counts. If settlement fails, the database may already have recorded the counts. Retry BudgetStore.Settle with identical counts. This charges usage only once. Different counts return ErrSettlementConflict. Never repeat the completion to recover a charge.
 
-## Planned extensions
+## Check one model feature
 
-Synthetic capability probes use the same selection, network and accounting path with schema and tool examples free of user content.
+After authorizing the subject and checking data location, call `service.CheckCapability(ctx, id, ai.CapabilityJSONSchema, 0)`. It asks for exactly `{"value":7}`. With `ai.CapabilityTools` it asks for one `record_value` call with the same arguments. The service sends only the invented example and never executes a tool. Each check selects the model again and uses normal admission. Checking both features can cost two requests. Providers can charge for input and output even when an answer is unusable.
+
+Zero allows 1,024 output tokens. A positive limit passes through unchanged. Negative limits and unknown capabilities return ErrInvalid. Reasoning can consume output tokens. ErrTruncated leaves the check inconclusive, as do ErrRefused and ErrAnswer.
+
+Read Diagnostic.Status alongside the error. Supported means this one sample passed for the reported Source and Provider. Unsupported requires an explicit rejection and returns ErrProvider. For OpenAI compatible endpoints we recognize HTTP 400 invalid_request_error with unsupported_parameter for the requested response_format or tools, or unsupported_value for response_format.type. Claude’s generic rejection and ambiguous provider errors remain inconclusive. The service ignores error prose.
+
+Inspect Usage even on failure. A nil count means unknown. Keep ReservationID with the subject for [reconciliation](#daily-token-limits). ErrAccounting can accompany any observed status. Never repeat a check to settle a hold.
 
 ## Configure a subject
 

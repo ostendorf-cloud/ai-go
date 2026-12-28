@@ -134,3 +134,36 @@ func ExampleService_CompleteWithReservation() {
 	fmt.Println(len(script.Calls), store.pending)
 	// Output: 1 false
 }
+
+func ExampleService_CheckCapability() {
+	input, output := 32, 6
+	script := &ai.Script{Steps: []ai.Step{{Result: ai.Result{
+		Finish: ai.Finished, Answer: `{"value":7}`,
+		Usage: ai.Usage{Input: &input, Output: &output},
+	}}}}
+	service, err := ai.New(ai.Config{
+		Operator: &ai.Credentials{
+			Model: ai.Model{Provider: ai.OpenAI, Endpoint: "https://model.example/v1", Name: "demo"},
+			Key:   ai.NewSecret("offline"),
+		},
+		Executor: script,
+	}, nil, ai.Secret{})
+	if err != nil {
+		panic(err)
+	}
+	// The app has already authorized this subject.
+	d, err := service.CheckCapability(context.Background(), "demo", ai.CapabilityJSONSchema, 0)
+	fmt.Println(d.Status)
+	if d.Usage.Input != nil && d.Usage.Output != nil {
+		fmt.Println(*d.Usage.Input, *d.Usage.Output)
+	}
+	if err != nil || d.Status != ai.Supported || d.Usage.Output == nil {
+		return
+	}
+	// Check tools separately only if the app needs them and permits another charge.
+	fmt.Println("Schema support is enough for this task.")
+	// Output:
+	// supported
+	// 32 6
+	// Schema support is enough for this task.
+}

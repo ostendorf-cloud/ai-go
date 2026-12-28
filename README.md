@@ -25,7 +25,7 @@ Import `github.com/ostendorf-cloud/ai-go` as `ai`. Use the same request for Clau
 
 ## 🚧 Status
 
-The public API may change before 1.0.0. Tool calls and capability probes are planned.
+The public API may change before 1.0.0.
 
 ## 🚀 Quick start
 
@@ -36,6 +36,12 @@ go test -run ExampleService_Complete -v .
 ```
 
 The example returns `Blue`. For a live request, omit `Executor`, set the operator endpoint and model, and pass the credential through `ai.NewSecret`. The provider may charge for each request.
+
+## Check a model feature
+
+Authorize the subject and check where data may go before calling `service.CheckCapability(ctx, id, ai.CapabilityJSONSchema, 0)`. This asks for one invented JSON object. Use `ai.CapabilityTools` separately to request one tool call without executing it. Each check selects the model again and tests one sample. Checking both can mean two paid requests, including input and output charges for unusable answers.
+
+Zero allows 1,024 output tokens. Pass a positive limit to override it. Reasoning can consume that allowance and cause truncation. Inspect status, error and usage as in the [offline example](example_test.go). Keep the reservation ID for [reconciliation](docs/design.md#daily-token-limits).
 
 ## 📚 Documentation
 
