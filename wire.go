@@ -159,12 +159,35 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	}
 	result, err := decode(m.Provider, b)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusBadRequest && m.Provider == OpenAI && len(b) <= limit && r.featureRejected(b) {
+			return Result{Usage: result.Usage}, errUnsupportedFeature
+		}
 		return Result{Usage: result.Usage}, ErrProvider
 	}
 	if len(b) > limit {
 		return Result{}, ErrAnswer
 	}
 	return result, err
+}
+
+var errUnsupportedFeature = errors.New("unsupported feature")
+
+// Claude's generic invalid_request_error does not identify a feature.
+func (r Request) featureRejected(body []byte) bool {
+	var response struct {
+		Error struct{ Type, Code, Param string }
+	}
+	if json.Unmarshal(body, &response) != nil || response.Error.Type != "invalid_request_error" {
+		return false
+	}
+	switch response.Error.Code {
+	case "unsupported_parameter":
+		return r.Schema != nil && response.Error.Param == "response_format" ||
+			len(r.Tools) > 0 && response.Error.Param == "tools"
+	case "unsupported_value":
+		return r.Schema != nil && response.Error.Param == "response_format.type"
+	}
+	return false
 }
 
 func count(raw json.RawMessage) *int {

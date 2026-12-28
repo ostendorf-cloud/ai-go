@@ -252,27 +252,47 @@ func (s *Service) Complete(ctx context.Context, id string, r Request) (Result, e
 // CompleteWithReservation returns the known ID even if reservation commit,
 // execution or settlement fails. An empty ID means no reservation was made.
 func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Request) (Result, string, error) {
+	out, err := s.complete(ctx, id, r)
+	return out.result, out.receipt, err
+}
+
+type completion struct {
+	result      Result
+	source      Source
+	provider    Provider
+	receipt     string
+	unsupported bool
+	valid       bool
+}
+
+func (s *Service) complete(ctx context.Context, id string, r Request) (completion, error) {
 	if !r.valid() {
-		return Result{}, "", ErrInvalid
+		return completion{}, ErrInvalid
 	}
 	c, key, err := s.selectModel(ctx, id)
 	if err != nil {
-		return Result{}, "", err
+		return completion{}, err
 	}
-	receipt, err := s.admission.reserve(ctx, id, c, r)
+	out := completion{source: c.Source, provider: c.Model.Provider}
+	out.receipt, err = s.admission.reserve(ctx, id, c, r)
 	if err != nil {
-		return Result{}, receipt, err
+		return out, err
 	}
-	result, err := s.execute(ctx, c, key, r)
-	if receipt != "" && result.Usage.complete() {
-		if e := s.admission.Store.Settle(ctx, id, receipt, result.Usage); e != nil {
+	out.result, err = s.execute(ctx, c, key, r)
+	out.valid = err == nil
+	if errors.Is(err, errUnsupportedFeature) {
+		out.unsupported = true
+		err = ErrProvider
+	}
+	if out.receipt != "" && out.result.Usage.complete() {
+		if e := s.admission.Store.Settle(ctx, id, out.receipt, out.result.Usage); e != nil {
 			err = errors.Join(err, ErrAccounting)
 			if errors.Is(e, ErrSettlementConflict) {
 				err = errors.Join(err, ErrSettlementConflict)
 			}
 		}
 	}
-	return result, receipt, err
+	return out, err
 }
 
 func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request) (Result, error) {
@@ -293,7 +313,7 @@ func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request) 
 
 func (r Request) checkResult(result Result, err error) error {
 	if err != nil {
-		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
+		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, errUnsupportedFeature, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
 			if errors.Is(err, target) {
 				return target
 			}
