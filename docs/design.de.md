@@ -6,7 +6,7 @@ Prüfe vor jedem Aufruf die Identität und die Rechte für die angegebene ID. Ve
 
 Mit AllowOwn hat ein gespeichertes eigenes Modell Vorrang. Fehlt es, gilt Config.Operator. Ohne AllowOwn ignoriert der Dienst eigene Modelle und Save liefert ErrForbidden. Remove löscht den Eintrag auch dann. Fehlen beide Modelle, liefert Resolve den Fehler ErrNoModel. Complete wählt bei jedem Aufruf neu. Bei einem Fehler wechselt der Dienst nie das Modell. Auch wenn die Antwort verloren geht, kann der Anbieter den Aufruf berechnen. Deshalb wiederholt der Dienst ihn nicht.
 
-Nutze PostgreSQL ab Version 18 für uuidv7(). Führe Migrate als Eigentümer mit dem Recht zum Anlegen von Schemas und Tabellen aus. Setze public an die erste Stelle im Suchpfad. Reserviere ai_go_version und ai_rollback. Entziehe PUBLIC das Recht CREATE auf public. Die Anwendung braucht USAGE auf public sowie SELECT, INSERT, UPDATE und DELETE auf public.ai_models. Verwende eine eigene Rolle ohne Eigentumsrechte, Superuser, BYPASSRLS oder Zugriff auf die Migrationstabelle und das Schema für die Rücknahme. Stoppe die Anwendung vor Down. Jeder Aufruf von Down verschiebt die Tabellen einer Migration in ein privates Schema. Migrate stellt sie wieder her.
+Nutze PostgreSQL ab Version 18 für uuidv7(). Führe Migrate als Eigentümer mit dem Recht zum Anlegen von Schemas und Tabellen aus. Setze public an die erste Stelle im Suchpfad. Reserviere ai_go_version und ai_rollback. Entziehe PUBLIC das Recht CREATE auf public. Die Anwendung braucht USAGE auf public sowie SELECT, INSERT, UPDATE und DELETE auf public.ai_models. Verwende eine eigene Rolle ohne Eigentumsrechte, Superuser, BYPASSRLS oder Zugriff auf die Migrationstabelle und das Schema für die Rücknahme. Stoppe die Anwendung vor Down. Jeder Aufruf von Down nimmt eine Migration zurück. Migrate stellt sie wieder her.
 
 Jede Transaktion setzt ai.subject_id lokal und filtert nach der ID. Die Datenbank erzwingt dieselbe Grenze. Wer SQL ausführen darf, kann die ID selbst setzen. Halte den Pool unter Kontrolle der Anwendung. Sichere den zufälligen Schlüssel mit 32 Byte pro Installation getrennt von der Datenbank. Bei Verlust musst du alle Zugangsdaten ersetzen. Beim Anlegen und beim Wechsel des Anbieters oder der Basisadresse brauchst du neue Zugangsdaten. Beim Modellwechsel kannst du sie weglassen.
 
@@ -32,7 +32,7 @@ Mit NewWithAdmission und `Admission{OperatorSubjects: []string{"demo"}}` erlaubs
 
 Admission kennt drei optionale Grenzen vom Typ `*int64`. InstallationLimit gilt für alle Aufrufe des Betreibermodells, OperatorLimit pro ID. OwnLimit zählt alle eigenen Modelle einer ID zusammen, auch wenn du Modell oder Schlüssel wechselst oder den Eintrag löschst. nil schaltet die jeweilige Grenze aus. Null sperrt jede positive Reservierung. Negative Werte sind ungültig. Sobald du eine Grenze setzt, brauchst du Admission.Store. Nutze eine Datenbank pro Installation und dieselben Einstellungen in allen Prozessen. Ohne aktive Grenze für die gewählte Quelle erfasst der Dienst keinen Verbrauch.
 
-Gib der Rolle der Anwendung SELECT, INSERT und UPDATE auf public.ai_operator_totals, public.ai_subject_totals und public.ai_reservations. Entziehe ihr DELETE. Nur die Gesamtsumme des Betreibers ist für alle IDs sichtbar. Das erste Down nutzt ai_budget_rollback, das zweite ai_rollback für die Modelle. Sperre beide Schemas für die Anwendung.
+Gib der Rolle der Anwendung SELECT, INSERT und UPDATE auf public.ai_operator_totals, public.ai_subject_totals und public.ai_reservations. Entziehe ihr DELETE. Nur die Gesamtsumme des Betreibers ist für alle IDs sichtbar. Reserviere ai_budget_rollback für Budgets und ai_rollback für Modelle. Sperre beide Schemas für die Anwendung.
 
 Vor dem Aufruf reserviert der Dienst ein Token pro Byte der JSON-Anfrage samt Struktur und Schema sowie MaxTokens für die Ausgabe. Er prüft zuerst die Installation. ErrInstallationLimit, ErrOperatorLimit und ErrOwnLimit zeigen, welche Grenze greift. Der Anbieter kann mehr oder weniger Tokens zählen. Der Dienst bucht die Differenz vollständig am ursprünglichen UTC-Tag, auch bei verweigerten, gekürzten oder ungültigen Antworten. Die Grenzen garantieren deshalb keinen Höchstbetrag für die Rechnung.
 
@@ -82,3 +82,28 @@ Benenne in Config und Diagnostic die Felder. Übersetze zuerst Status. Nenne bei
 | `feature_unsupported` | Der Anbieter lehnt die Funktion ab. |
 | `provider_limit` | Prüfe beim Anbieter die Grenze für Anfragen oder Verbrauch. |
 | `unclear` | Die Antwort lässt offen, ob das Modell die Funktion unterstützt. |
+
+## Schlüssel einem Konto zuordnen
+
+Verwende für einen gemeinsamen Bereich dessen ID als Subjekt. Als Lieferant des Schlüssels gilt das angemeldete Konto. Prüfe in deiner Anwendung für jeden Vorgang die Berechtigung. Beide IDs müssen dauerhaft und eindeutig sein. Verwende nicht leere UTF-8-Zeichenfolgen ohne NUL und ohne Leerraum am Anfang oder Ende. Die IDs müssen exakt übereinstimmen.
+
+1. Speichere einen neuen Schlüssel mit `service.SaveWithSupplier(ctx, bereich, konto, zugang)`. Fehlt Key, bleiben Schlüssel und Zuordnung erhalten, auch wenn jemand anderes das Modell bearbeitet. Wer den Schlüssel mit Save ersetzt, hebt die Zuordnung auf.
+2. Lies beides mit `einstellungen, lieferant, err := service.SettingsWithSupplier(ctx, bereich)`. Ein leerer Lieferant bedeutet, dass die Zuordnung fehlt oder keine Einstellungen sichtbar sind.
+3. Prüfe das Modell mit `service.CheckCapabilityForSupplier(ctx, bereich, konto, ai.CapabilityTools, 0)` oder den Entwurf mit `service.CheckOwnCapabilityForSupplier(ctx, bereich, konto, entwurf, ai.CapabilityTools, 0)`. Beide Aufrufe verlangen eine gültige Konto-ID. Fehlt beim gespeicherten Schlüssel die Zuordnung oder gehört er zu einem anderen Konto, erhältst du ErrForbidden. Das gilt auch für Entwürfe ohne eigenen Schlüssel. Es entstehen weder Anfragen noch Kosten. Für Entwürfe mit Schlüssel und für Betreibermodelle gelten die bisherigen Prüfungen.
+
+Ältere Schlüssel funktionieren mit den bisherigen Aufrufen weiter. Sie bestehen keine Prüfung der Zuordnung und bleiben beim Löschen nach Konto erhalten. Prüfe die Berechtigung und ersetze den Schlüssel mit SaveWithSupplier oder entferne das Modell mit Remove. Eigene Speicher können die Zuordnung beim Löschen über Record.SupplierID lesen.
+
+## Modelle beim Austritt entfernen
+
+Sperre weitere Schreibzugriffe des Kontos und warte auf laufende Schreibvorgänge. Prüfe die Berechtigung zum Löschen gesondert. Beide Aufrufe funktionieren auch bei deaktivierten eigenen Modellen. Du kannst sie wiederholen. Budgets und Schlüssel, die ein anderes Konto ersetzt hat, bleiben erhalten.
+
+- Verlässt jemand einen Bereich, rufe am Postgres-Speicher der Anwendung `store.RemoveForSupplier(ctx, bereich, konto)` auf.
+- Beim Löschen eines Kontos verwende `cleanup := ai.PostgresCleanup{Pool: cleanupPool}` und rufe `cleanup.RemoveAllForSupplier(ctx, konto)` auf.
+
+Halte cleanupPool vom normalen Betrieb getrennt. Verwende eine eigene Anmelderolle mit BYPASSRLS ohne Eigentumsrechte, Superuser-Rechte, geerbte oder sonstige Berechtigungen. Gib ihr nur USAGE auf public sowie DELETE und SELECT (supplier_id) auf public.ai_models. Die Transaktion setzt row_security lokal auf off. So führt eine unbeabsichtigte Filterung zum Fehler.
+
+## Zuordnung einführen und zurücknehmen
+
+Führe vor dem Einsatz der neuen Clients Migrate aus. Stoppe vor der ersten Zuordnung alle schreibenden Clients der Version v0.2.0. Sie können einen Schlüssel ersetzen, ohne die Zuordnung zu löschen. Vergib die Rechte zum Löschen nach der Migration.
+
+Stoppe vor der Rücknahme alle Clients. Das erste Down entfernt den Index. Das zweite sichert bekannte Zuordnungen im privaten Schema ai_supplier_rollback und entfernt die Spalte. Nur der Eigentümer darf auf das Schema zugreifen. Weitere Aufrufe verschieben erst die Budgets und dann die Modelle. Migrate stellt die Zuordnung nur bei gleicher Modell-ID und unverändertem verschlüsseltem Schlüssel wieder her. Vergib vor dem nächsten Löschen das Leserecht auf die Spalte erneut.
