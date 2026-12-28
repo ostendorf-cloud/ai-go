@@ -17,3 +17,9 @@ Schema names use 1 to 64 ASCII letters, digits, underscores or hyphens. Supply a
 ## Planned extensions
 
 Messages can gain call IDs, tool calls and correlated results across turns. The app authorizes and executes each tool. An optional admission dependency can allow named subjects on the operator model and reserve estimated input plus maximum output atomically against both installation and subject UTC daily limits. Own models use a separate optional budget. Settle actual usage even for unusable answers. Keep reservations for missing counts, interrupted calls and failed settlement until reconciliation. Retry settlement by reservation ID without repeating the request. Synthetic capability probes use the same selection, network and accounting path with schema and tool examples free of user content.
+
+## Configure a subject
+
+Pass `ai.Postgres{Pool: runtimePool}` and `ai.NewSecret(string(keyBytes))` to New with AllowOwn enabled. Call Save with Credentials, then read Settings for Model and HasKey. Remove deletes the current record. Use an empty Secret to retain a key. An explicitly empty credential fails validation.
+
+For a structured answer, set Request.Schema to `&ai.Schema{Name: "decision", Fields: map[string]string{"accept": "boolean"}}`. Integer fields require integer notation without a decimal point or exponent. Start with an optional system message and end with a user message. Set MaxTokens to a positive output limit. Use ErrRefused, ErrTruncated and ErrAnswer to distinguish unusable results. ErrProvider indicates a provider error and ErrTransport indicates a connection failure. Cancellation and deadlines use context errors.

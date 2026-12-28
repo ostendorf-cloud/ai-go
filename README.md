@@ -1,9 +1,37 @@
-# ai-go
+# ![ai-go](.github/assets/wordmark.svg#gh-light-mode-only)![ai-go](.github/assets/wordmark-dark.svg#gh-dark-mode-only)
 
-A Go library for language models in apps: one interface for several providers, own keys of users, and budgets.
+Model selection and structured answers for Go applications
 
-Nothing is released yet.
+[![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/ai-go/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/ai-go/actions/workflows/check.yaml)
+[![Scorecard](https://img.shields.io/ossf-scorecard/github.com/ostendorf-cloud/ai-go?label=scorecard&style=flat-square&labelColor=24292f&color=00656e)](https://scorecard.dev/viewer/?uri=github.com/ostendorf-cloud/ai-go)
 
-## License
+**[📚 Design](docs/design.md)** · **[🤝 Contributing](CONTRIBUTING.md)** · **[🔒 Security](SECURITY.md)**
 
-[Apache-2.0](LICENSE)
+---
+
+## ✨ What it is
+
+Import `github.com/ostendorf-cloud/ai-go` as `ai`. Use the same request for Claude and OpenAI compatible endpoints. A subject can use its own model when the operator permits it. The library stores credentials in PostgreSQL with authenticated encryption. An operator alone needs no database.
+
+## 🚧 Status
+
+The public API may change before 1.0.0. Tool calls, budgets and capability probes are planned.
+
+## 🚀 Quick start
+
+With Go 1.27.5, run the [offline example](example_test.go) from this checkout.
+
+```sh
+go test -run ExampleService_Complete -v .
+```
+
+The example returns `Blue`. For a live request, omit `Executor`, set the operator endpoint and model, and pass the credential through `ai.NewSecret`. The provider may charge for each request.
+
+## 📚 Documentation
+
+Read the [concept](CONCEPT.md), [English design](docs/design.md) or [German design](docs/design.de.md) before enabling own models.
+
+## 📄 License
+
+[Apache 2.0](LICENSE)
