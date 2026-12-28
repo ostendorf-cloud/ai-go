@@ -40,9 +40,15 @@ Bewahre die Reservierungs-ID aus CompleteWithReservation zusammen mit der berech
 
 Fehlen Verbrauchswerte, bleibt die Reservierung unbefristet bestehen. Sobald beide Werte feststehen, rufe BudgetStore.Settle mit neuem Kontext, denselben IDs und beiden Werten auf. Auch wenn die Buchung einen Fehler meldet, kann die Datenbank die Werte bereits gespeichert haben. Rufe BudgetStore.Settle dann mit denselben Werten erneut auf. Der Verbrauch zählt nur einmal. Andere Werte führen zu ErrSettlementConflict. Wiederhole dafür nie den Modellaufruf.
 
-## Geplante Erweiterungen
+## Eine Modellfunktion prüfen
 
-Synthetische Tests prüfen Schemas und Werkzeuge ohne Nutzerdaten mit derselben Auswahl, Netzwerkprüfung und Abrechnung.
+Prüfe die Berechtigung und den Verarbeitungsort vor jedem Aufruf. Mit `service.CheckCapability(ctx, id, ai.CapabilityJSONSchema, 0)` forderst du genau `{"value":7}` an. Mit `ai.CapabilityTools` erwartest du einen einzigen Aufruf von `record_value` mit denselben Argumenten. Der Dienst sendet nur das erfundene Beispiel und führt kein Werkzeug aus. Er wählt das Modell jedes Mal neu und prüft die üblichen Zugriffsrechte und Budgets. Beide Tests zusammen können zwei kostenpflichtige Anfragen auslösen. Auch bei unbrauchbaren Antworten können Kosten für Ein- und Ausgabe anfallen.
+
+Null erlaubt 1.024 Ausgabetokens. Ein positiver Wert gilt unverändert. Negative Werte und unbekannte Funktionen führen zu ErrInvalid. Das Modell kann Ausgabetokens zum Nachdenken verbrauchen. Bei ErrTruncated, ErrRefused oder ErrAnswer bleibt das Ergebnis offen.
+
+Lies Diagnostic.Status und den Fehler zusammen. Supported bestätigt nur dieses Beispiel für die gemeldete Quelle und den Anbieter. Unsupported verlangt eine ausdrückliche Ablehnung und liefert ErrProvider. Bei OpenAI-kompatiblen Anbietern erkennen wir HTTP 400 mit invalid_request_error und unsupported_parameter für das angeforderte Feld response_format oder tools sowie unsupported_value für response_format.type. Bei allgemeinen Ablehnungen von Claude und mehrdeutigen Fehlern bleibt das Ergebnis offen. Der Dienst wertet keine Fehlertexte aus.
+
+Lies Usage auch bei Fehlern. Ein fehlender Zähler bedeutet unbekannten Verbrauch. Bewahre ReservationID zusammen mit der berechtigten ID für die spätere Abrechnung auf. ErrAccounting kann bei jedem Ergebnis auftreten. Wiederhole die Prüfung niemals zur Abrechnung.
 
 ## Eigenes Modell einrichten
 
