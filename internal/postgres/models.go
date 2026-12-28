@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // ai-go models v1
@@ -18,6 +19,39 @@ type AiModel struct {
 	Endpoint  string
 	Model     string
 	SealedKey []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// ai-go ai_operator_totals v1
+type AiOperatorTotal struct {
+	ID        uuid.UUID
+	Day       pgtype.Date
+	Tokens    int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// ai-go ai_reservations v1
+type AiReservation struct {
+	ID           uuid.UUID
+	Day          pgtype.Date
+	SubjectID    string
+	Source       string
+	Estimate     int64
+	InputTokens  *int64
+	OutputTokens *int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// ai-go ai_subject_totals v1
+type AiSubjectTotal struct {
+	ID        uuid.UUID
+	Day       pgtype.Date
+	SubjectID string
+	Source    string
+	Tokens    int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

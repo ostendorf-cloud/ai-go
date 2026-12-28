@@ -6,7 +6,7 @@ Authenticate and authorize every subject before calling the service. Use a stabl
 
 Set Config.Operator to a model and credential or leave it nil. With AllowOwn, an existing subject record wins. Without a record the operator wins. With own models disabled, reads ignore records and Save returns ErrForbidden. Remove still deletes a record. With neither source Resolve returns ErrNoModel. Treat a preview as a snapshot. Complete resolves again and never switches on a storage, key or provider error. A paid POST can succeed even if its response is lost. The library never retries it.
 
-Use PostgreSQL 18 or newer for uuidv7(). Run Migrate with a dedicated owner that can create schemas and tables, with public first on the search path. Reserve ai_go_version and ai_rollback for this library. Give the runtime role USAGE on public and only SELECT, INSERT, UPDATE and DELETE on public.ai_models. Revoke CREATE on public from PUBLIC. Use a separate login without ownership, role inheritance from the owner, superuser or BYPASSRLS. Grant no rights on migration metadata or rollback storage. Down moves the table into a private schema. Up restores it. Stop clients before rollback.
+Use PostgreSQL 18 or newer for uuidv7(). Run Migrate with a dedicated owner that can create schemas and tables, with public first on the search path. Reserve ai_go_version and ai_rollback for this library. Give the runtime role USAGE on public and only SELECT, INSERT, UPDATE and DELETE on public.ai_models. Revoke CREATE on public from PUBLIC. Use a separate login without ownership, role inheritance from the owner, superuser or BYPASSRLS. Grant no rights on migration metadata or rollback storage. Each Down moves one migration’s tables into a private schema. Migrate restores them. Stop clients before rollback.
 
 Each transaction sets ai.subject_id locally and filters by subject. Forced row policies guard against missing predicates. A client with arbitrary SQL can set its own scope. Keep the pool inside trusted code. Keep one random 32 byte sealing key per installation in secret storage and back it up separately. Losing it requires replacing stored credentials. Supply a new credential on creation or when changing provider or endpoint. Omission retains it for model changes.
 
@@ -26,9 +26,23 @@ Before every Complete, authorize the subject, redact history and results and enf
 
 Use keyed literals for Request, Message and Result. Message and Result now contain slices. Compare fields individually and use stable IDs as map keys.
 
+## Daily token limits
+
+Use NewWithAdmission with `Admission{OperatorSubjects: []string{"demo"}}` to restrict the operator model to one exact ID. A nil list allows everyone. An empty list denies everyone. New leaves all controls off. Resolve previews selection without checking eligibility or reserving tokens. Complete checks the selected operator model and returns ErrOperatorDenied on denial. Own models keep precedence. ErrRefused means the provider refused an answer.
+
+Admission takes three optional `*int64` limits. InstallationLimit covers all operator calls in one installation. OperatorLimit covers one subject’s operator calls. OwnLimit covers one subject’s own calls across model changes, key changes and removal. A nil limit disables that check. Zero blocks positive estimates. Negative limits are invalid. Any enabled limit requires Admission.Store. Use one installation per database and the same policy in every process. Unmetered sources leave no history.
+
+Grant the trusted runtime role SELECT, INSERT and UPDATE on public.ai_operator_totals, public.ai_subject_totals and public.ai_reservations. Withhold DELETE. Only the operator total spans subjects. Reserve ai_budget_rollback for the first Down. The next Down uses ai_rollback for models. Give the runtime role no access to either schema.
+
+Before dispatch, the store reserves one token per JSON request byte, including framing and schema, plus MaxTokens. The store checks the installation first. ErrInstallationLimit, ErrOperatorLimit and ErrOwnLimit identify the exhausted allowance. Estimates can differ from provider counts. Settlement refunds unused tokens or books the full overage against the original UTC day, even for refused, truncated or invalid answers. Limits cannot guarantee a billing ceiling.
+
+Keep the ID from CompleteWithReservation with the authorized subject. An empty ID means no reservation. Check for ErrAccounting with errors.Is even when another error accompanies it. If the database confirmation is lost during reservation, the service returns the known ID with ErrAccounting and sends no request. The hold may exist. Only if you can confirm that no request went out, settle that hold with zero input and zero output tokens.
+
+If usage is incomplete, the hold stays open without expiry. Once both counts are reliable, call BudgetStore.Settle with a fresh context, the same subject and ID and both counts. If settlement fails, the database may already have recorded the counts. Retry BudgetStore.Settle with identical counts. This charges usage only once. Different counts return ErrSettlementConflict. Never repeat the completion to recover a charge.
+
 ## Planned extensions
 
-An optional admission dependency can allow named subjects on the operator model and reserve estimated input plus maximum output atomically against both installation and subject UTC daily limits. Own models use a separate optional budget. Settle actual usage even for unusable answers. Keep reservations for missing counts, interrupted calls and failed settlement until reconciliation. Retry settlement by reservation ID without repeating the request. Synthetic capability probes use the same selection, network and accounting path with schema and tool examples free of user content.
+Synthetic capability probes use the same selection, network and accounting path with schema and tool examples free of user content.
 
 ## Configure a subject
 

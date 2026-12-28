@@ -7,7 +7,100 @@ package postgres
 
 import (
 	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const ensureOperator = `-- name: EnsureOperator :exec
+INSERT INTO public.ai_operator_totals(day) VALUES ($1) ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) EnsureOperator(ctx context.Context, day pgtype.Date) error {
+	_, err := q.db.Exec(ctx, ensureOperator, day)
+	return err
+}
+
+const ensureSubject = `-- name: EnsureSubject :exec
+INSERT INTO public.ai_subject_totals(subject_id,source,day) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING
+`
+
+type EnsureSubjectParams struct {
+	SubjectID string
+	Source    string
+	Day       pgtype.Date
+}
+
+func (q *Queries) EnsureSubject(ctx context.Context, arg EnsureSubjectParams) error {
+	_, err := q.db.Exec(ctx, ensureSubject, arg.SubjectID, arg.Source, arg.Day)
+	return err
+}
+
+const hold = `-- name: Hold :one
+INSERT INTO public.ai_reservations(subject_id,source,day,estimate)
+VALUES ($1,$2,$3,$4) RETURNING id
+`
+
+type HoldParams struct {
+	SubjectID string
+	Source    string
+	Day       pgtype.Date
+	Estimate  int64
+}
+
+func (q *Queries) Hold(ctx context.Context, arg HoldParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, hold,
+		arg.SubjectID,
+		arg.Source,
+		arg.Day,
+		arg.Estimate,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockHold = `-- name: LockHold :one
+SELECT source,day,estimate,input_tokens,output_tokens FROM public.ai_reservations
+WHERE subject_id=$1 AND id=$2 FOR UPDATE
+`
+
+type LockHoldParams struct {
+	SubjectID string
+	ID        uuid.UUID
+}
+
+type LockHoldRow struct {
+	Source       string
+	Day          pgtype.Date
+	Estimate     int64
+	InputTokens  *int64
+	OutputTokens *int64
+}
+
+func (q *Queries) LockHold(ctx context.Context, arg LockHoldParams) (LockHoldRow, error) {
+	row := q.db.QueryRow(ctx, lockHold, arg.SubjectID, arg.ID)
+	var i LockHoldRow
+	err := row.Scan(
+		&i.Source,
+		&i.Day,
+		&i.Estimate,
+		&i.InputTokens,
+		&i.OutputTokens,
+	)
+	return i, err
+}
+
+const lockOperatorTotal = `-- name: LockOperatorTotal :one
+SELECT tokens FROM public.ai_operator_totals WHERE day=$1 FOR UPDATE
+`
+
+func (q *Queries) LockOperatorTotal(ctx context.Context, day pgtype.Date) (int64, error) {
+	row := q.db.QueryRow(ctx, lockOperatorTotal, day)
+	var tokens int64
+	err := row.Scan(&tokens)
+	return tokens, err
+}
 
 const lockSubject = `-- name: LockSubject :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
@@ -16,6 +109,23 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockSubject(ctx context.Context, subject string) error {
 	_, err := q.db.Exec(ctx, lockSubject, subject)
 	return err
+}
+
+const lockSubjectTotal = `-- name: LockSubjectTotal :one
+SELECT tokens FROM public.ai_subject_totals WHERE subject_id=$1 AND source=$2 AND day=$3 FOR UPDATE
+`
+
+type LockSubjectTotalParams struct {
+	SubjectID string
+	Source    string
+	Day       pgtype.Date
+}
+
+func (q *Queries) LockSubjectTotal(ctx context.Context, arg LockSubjectTotalParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockSubjectTotal, arg.SubjectID, arg.Source, arg.Day)
+	var tokens int64
+	err := row.Scan(&tokens)
+	return tokens, err
 }
 
 const read = `-- name: Read :one
@@ -86,4 +196,69 @@ SELECT set_config('ai.subject_id', $1::text, true)
 func (q *Queries) Scope(ctx context.Context, subject string) error {
 	_, err := q.db.Exec(ctx, scope, subject)
 	return err
+}
+
+const settle = `-- name: Settle :one
+UPDATE public.ai_reservations SET input_tokens=$3, output_tokens=$4, updated_at=clock_timestamp()
+WHERE subject_id=$1 AND id=$2 RETURNING id
+`
+
+type SettleParams struct {
+	SubjectID    string
+	ID           uuid.UUID
+	InputTokens  *int64
+	OutputTokens *int64
+}
+
+func (q *Queries) Settle(ctx context.Context, arg SettleParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, settle,
+		arg.SubjectID,
+		arg.ID,
+		arg.InputTokens,
+		arg.OutputTokens,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const updateOperatorTotal = `-- name: UpdateOperatorTotal :one
+UPDATE public.ai_operator_totals SET tokens=$2, updated_at=clock_timestamp()
+WHERE day=$1 RETURNING tokens
+`
+
+type UpdateOperatorTotalParams struct {
+	Day    pgtype.Date
+	Tokens int64
+}
+
+func (q *Queries) UpdateOperatorTotal(ctx context.Context, arg UpdateOperatorTotalParams) (int64, error) {
+	row := q.db.QueryRow(ctx, updateOperatorTotal, arg.Day, arg.Tokens)
+	var tokens int64
+	err := row.Scan(&tokens)
+	return tokens, err
+}
+
+const updateSubjectTotal = `-- name: UpdateSubjectTotal :one
+UPDATE public.ai_subject_totals SET tokens=$4, updated_at=clock_timestamp()
+WHERE subject_id=$1 AND source=$2 AND day=$3 RETURNING tokens
+`
+
+type UpdateSubjectTotalParams struct {
+	SubjectID string
+	Source    string
+	Day       pgtype.Date
+	Tokens    int64
+}
+
+func (q *Queries) UpdateSubjectTotal(ctx context.Context, arg UpdateSubjectTotalParams) (int64, error) {
+	row := q.db.QueryRow(ctx, updateSubjectTotal,
+		arg.SubjectID,
+		arg.Source,
+		arg.Day,
+		arg.Tokens,
+	)
+	var tokens int64
+	err := row.Scan(&tokens)
+	return tokens, err
 }

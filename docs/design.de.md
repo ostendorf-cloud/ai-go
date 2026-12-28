@@ -6,7 +6,7 @@ Prüfe vor jedem Aufruf die Identität und die Rechte für die angegebene ID. Ve
 
 Mit AllowOwn hat ein gespeichertes eigenes Modell Vorrang. Fehlt es, gilt Config.Operator. Ohne AllowOwn ignoriert der Dienst eigene Modelle und Save liefert ErrForbidden. Remove löscht den Eintrag auch dann. Fehlen beide Modelle, liefert Resolve den Fehler ErrNoModel. Complete wählt bei jedem Aufruf neu. Bei einem Fehler wechselt der Dienst nie das Modell. Auch wenn die Antwort verloren geht, kann der Anbieter den Aufruf berechnen. Deshalb wiederholt der Dienst ihn nicht.
 
-Nutze PostgreSQL ab Version 18 für uuidv7(). Führe Migrate als Eigentümer mit dem Recht zum Anlegen von Schemas und Tabellen aus. Setze public an die erste Stelle im Suchpfad. Reserviere ai_go_version und ai_rollback. Entziehe PUBLIC das Recht CREATE auf public. Die Anwendung braucht USAGE auf public sowie SELECT, INSERT, UPDATE und DELETE auf public.ai_models. Verwende eine eigene Rolle ohne Eigentumsrechte, Superuser, BYPASSRLS oder Zugriff auf die Migrationstabelle und das Schema für die Rücknahme. Stoppe die Anwendung vor Down. Down verschiebt die Tabelle in ein privates Schema. Migrate stellt sie wieder her.
+Nutze PostgreSQL ab Version 18 für uuidv7(). Führe Migrate als Eigentümer mit dem Recht zum Anlegen von Schemas und Tabellen aus. Setze public an die erste Stelle im Suchpfad. Reserviere ai_go_version und ai_rollback. Entziehe PUBLIC das Recht CREATE auf public. Die Anwendung braucht USAGE auf public sowie SELECT, INSERT, UPDATE und DELETE auf public.ai_models. Verwende eine eigene Rolle ohne Eigentumsrechte, Superuser, BYPASSRLS oder Zugriff auf die Migrationstabelle und das Schema für die Rücknahme. Stoppe die Anwendung vor Down. Jeder Aufruf von Down verschiebt die Tabellen einer Migration in ein privates Schema. Migrate stellt sie wieder her.
 
 Jede Transaktion setzt ai.subject_id lokal und filtert nach der ID. Die Datenbank erzwingt dieselbe Grenze. Wer SQL ausführen darf, kann die ID selbst setzen. Halte den Pool unter Kontrolle der Anwendung. Sichere den zufälligen Schlüssel mit 32 Byte pro Installation getrennt von der Datenbank. Bei Verlust musst du alle Zugangsdaten ersetzen. Beim Anlegen und beim Wechsel des Anbieters oder der Basisadresse brauchst du neue Zugangsdaten. Beim Modellwechsel kannst du sie weglassen.
 
@@ -26,9 +26,23 @@ Prüfe vor jedem Complete die Berechtigung für die ID und den zulässigen Verar
 
 Gib bei Literalen für Request, Message und Result die Feldnamen an. Message und Result enthalten jetzt Slices. Vergleiche einzelne Felder und verwende stabile IDs als Schlüssel für Maps.
 
+## Tageslimits für Tokens
+
+Mit NewWithAdmission und `Admission{OperatorSubjects: []string{"demo"}}` erlaubst du das Betreibermodell nur für die genaue ID demo. Bei nil sind alle IDs erlaubt, bei einer leeren Liste keine. New lässt alle Prüfungen für den Zugriff auf das Betreibermodell und das Budget ausgeschaltet. Resolve zeigt die Auswahl ohne Prüfung oder Reservierung. Eigene Modelle haben weiter Vorrang. Wenn die ID für das gewählte Betreibermodell fehlt, liefert Complete ErrOperatorDenied. Bei ErrRefused hat der Anbieter die Antwort verweigert.
+
+Admission kennt drei optionale Grenzen vom Typ `*int64`. InstallationLimit gilt für alle Aufrufe des Betreibermodells, OperatorLimit pro ID. OwnLimit zählt alle eigenen Modelle einer ID zusammen, auch wenn du Modell oder Schlüssel wechselst oder den Eintrag löschst. nil schaltet die jeweilige Grenze aus. Null sperrt jede positive Reservierung. Negative Werte sind ungültig. Sobald du eine Grenze setzt, brauchst du Admission.Store. Nutze eine Datenbank pro Installation und dieselben Einstellungen in allen Prozessen. Ohne aktive Grenze für die gewählte Quelle erfasst der Dienst keinen Verbrauch.
+
+Gib der Rolle der Anwendung SELECT, INSERT und UPDATE auf public.ai_operator_totals, public.ai_subject_totals und public.ai_reservations. Entziehe ihr DELETE. Nur die Gesamtsumme des Betreibers ist für alle IDs sichtbar. Das erste Down nutzt ai_budget_rollback, das zweite ai_rollback für die Modelle. Sperre beide Schemas für die Anwendung.
+
+Vor dem Aufruf reserviert der Dienst ein Token pro Byte der JSON-Anfrage samt Struktur und Schema sowie MaxTokens für die Ausgabe. Er prüft zuerst die Installation. ErrInstallationLimit, ErrOperatorLimit und ErrOwnLimit zeigen, welche Grenze greift. Der Anbieter kann mehr oder weniger Tokens zählen. Der Dienst bucht die Differenz vollständig am ursprünglichen UTC-Tag, auch bei verweigerten, gekürzten oder ungültigen Antworten. Die Grenzen garantieren deshalb keinen Höchstbetrag für die Rechnung.
+
+Bewahre die Reservierungs-ID aus CompleteWithReservation zusammen mit der berechtigten ID auf. Eine leere Reservierungs-ID bedeutet, dass es keine Reservierung gab. Prüfe mit errors.Is auf ErrAccounting, auch wenn ein weiterer Fehler vorliegt. Geht die Bestätigung der Datenbank beim Reservieren verloren, gibt der Dienst die bekannte Reservierungs-ID mit ErrAccounting zurück und sendet keine Anfrage. Die Reservierung kann trotzdem bestehen. Buche für Ein- und Ausgabe jeweils null Tokens nur dann, wenn du sicher weißt, dass keine Anfrage versandt wurde.
+
+Fehlen Verbrauchswerte, bleibt die Reservierung unbefristet bestehen. Sobald beide Werte feststehen, rufe BudgetStore.Settle mit neuem Kontext, denselben IDs und beiden Werten auf. Auch wenn die Buchung einen Fehler meldet, kann die Datenbank die Werte bereits gespeichert haben. Rufe BudgetStore.Settle dann mit denselben Werten erneut auf. Der Verbrauch zählt nur einmal. Andere Werte führen zu ErrSettlementConflict. Wiederhole dafür nie den Modellaufruf.
+
 ## Geplante Erweiterungen
 
-Eine optionale Prüfung kann das Betreibermodell auf bestimmte IDs beschränken. Sie reserviert geschätzte Eingabe und maximale Ausgabe gemeinsam für beide Tageslimits in UTC, pro Installation und pro ID. Eigene Modelle erhalten ein getrenntes optionales Budget. Auch unbrauchbare Antworten zählen mit dem gemeldeten Verbrauch. Bei fehlenden Angaben, Abbruch oder Buchungsfehler bleibt die Reservierung bis zur Klärung bestehen. Wiederhole die Buchung mit derselben Reservierungs-ID ohne neuen Modellaufruf. Synthetische Tests prüfen Schemas und Werkzeuge ohne Nutzerdaten mit derselben Auswahl, Netzwerkprüfung und Abrechnung.
+Synthetische Tests prüfen Schemas und Werkzeuge ohne Nutzerdaten mit derselben Auswahl, Netzwerkprüfung und Abrechnung.
 
 ## Eigenes Modell einrichten
 
