@@ -240,9 +240,11 @@ func TestOwnDraft(t *testing.T) {
 
 func TestDocumentedReasons(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"docs/design.md", "docs/design.de.md"} {
-		b, err := os.ReadFile(path)
-		must(t, err)
+	english, err := os.ReadFile("docs/design.md")
+	must(t, err)
+	german, err := os.ReadFile("docs/design.de.md")
+	must(t, err)
+	for path, b := range map[string][]byte{"English": english, "German": german} {
 		for _, reason := range []DiagnosticReason{ReasonKeyRefused, ReasonModelUnknown, ReasonUnreachable, ReasonFeatureUnsupported, ReasonProviderLimit, ReasonUnclear} {
 			if strings.Count(string(b), "| `"+string(reason)+"` |") != 1 {
 				t.Errorf("%s: check %s", path, reason)
