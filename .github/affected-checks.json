@@ -1,0 +1,123 @@
+{
+  "always": [
+    "Taskfile.yaml",
+    "mise.toml",
+    ".github/workflows/check.yaml",
+    ".github/affected-checks*.json"
+  ],
+  "actions-lint": [
+    ".github/workflows/**",
+    ".github/actionlint.yaml"
+  ],
+  "agents-md": [
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "scripts/check_agents_md.py"
+  ],
+  "commit-signatures": [
+    "**"
+  ],
+  "commit-signoff": [
+    "**"
+  ],
+  "commit-subjects": [
+    "**"
+  ],
+  "gitignore": [
+    ".gitignore"
+  ],
+  "license-headers": [
+    "**"
+  ],
+  "license-spdx": [
+    "**"
+  ],
+  "renovate-config": [
+    "renovate.json",
+    "scripts/check_renovate_config.py"
+  ],
+  "scripts-lint": [
+    "**/*.py",
+    "ruff.toml"
+  ],
+  "scripts-test": [
+    ".github/workflows/codeql.yaml",
+    "**/*.py"
+  ],
+  "spelling": [
+    "**"
+  ],
+  "wording": [
+    "**/*.md",
+    "**/*.mdx",
+    "**/i18n/**/*.json",
+    "**/i18n/**/*.yaml",
+    "**/i18n/**/*.yml",
+    "**/lang/**/*.json",
+    "**/lang/**/*.yaml",
+    "**/lang/**/*.yml",
+    "**/locales/**/*.json",
+    "**/locales/**/*.yaml",
+    "**/locales/**/*.yml",
+    "scripts/check_wording.py"
+  ],
+  "build": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-lint": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql",
+    ".golangci.yaml"
+  ],
+  "go-mod": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-vet": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-test": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-vuln": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "generate": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql",
+    "sqlc.yaml"
+  ],
+  "markdown": [
+    "**/*.md",
+    ".markdownlint.json"
+  ],
+  "yaml": [
+    "**/*.yaml",
+    "**/*.yml",
+    ".yamllint"
+  ],
+  "dependency-review": [
+    "**"
+  ],
+  "secrets": [
+    "**"
+  ]
+}
