@@ -4,11 +4,13 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/ostendorf-cloud/ai-go/internal/postgres"
 )
@@ -17,17 +19,13 @@ func (p Postgres) accounting(ctx context.Context, id string, fn func(*postgres.Q
 	if !validText(id) || p.Pool == nil {
 		return ErrAccounting
 	}
-	err := pgx.BeginTxFunc(ctx, p.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, p.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 		if err := q.Scope(ctx, id); err != nil {
 			return err
 		}
 		return fn(q)
 	})
-	if err != nil {
-		return budgetError(err)
-	}
-	return nil
 }
 
 // Reserve charges an estimate to the current UTC day and returns a hold ID.
@@ -41,20 +39,32 @@ func (p Postgres) reserveAt(ctx context.Context, id string, source Source, estim
 		return "", ErrAccounting
 	}
 	day := pgtype.Date{Time: now.UTC().Truncate(24 * time.Hour), Valid: true}
-	var receipt uuid.UUID
+	var receipt string
 	err := p.accounting(ctx, id, func(q *postgres.Queries) error {
 		key := postgres.LockSubjectTotalParams{SubjectID: id, Source: string(source), Day: day}
 		if err := adjust(ctx, q, key, estimate, limits, true); err != nil {
 			return err
 		}
-		var err error
-		receipt, err = q.Hold(ctx, postgres.HoldParams{SubjectID: id, Source: key.Source, Day: day, Estimate: estimate})
+		rid, err := q.Hold(ctx, postgres.HoldParams{SubjectID: id, Source: key.Source, Day: day, Estimate: estimate})
+		if err == nil {
+			receipt = rid.String()
+		}
 		return err
 	})
-	if err != nil {
-		return "", err
+	return reservationOutcome(receipt, err)
+}
+
+// After Hold succeeds only COMMIT remains. A lost reply can hide a durable hold.
+func reservationOutcome(receipt string, err error) (string, error) {
+	if err == nil {
+		return receipt, nil
 	}
-	return receipt.String(), nil
+	var rejection *pgconn.PgError
+	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) ||
+		errors.As(err, &rejection) && rejection.Severity == "ERROR" {
+		return "", ErrAccounting
+	}
+	return receipt, budgetError(err)
 }
 
 // Settle replaces a hold with reported counts, even above the original limits.
@@ -67,7 +77,7 @@ func (p Postgres) Settle(ctx context.Context, id, receipt string, u Usage) error
 	if in > math.MaxInt64-out {
 		return ErrAccounting
 	}
-	return p.accounting(ctx, id, func(q *postgres.Queries) error {
+	err = p.accounting(ctx, id, func(q *postgres.Queries) error {
 		row, err := q.LockHold(ctx, postgres.LockHoldParams{SubjectID: id, ID: rid})
 		if err != nil {
 			return err
@@ -85,6 +95,10 @@ func (p Postgres) Settle(ctx context.Context, id, receipt string, u Usage) error
 		_, err = q.Settle(ctx, postgres.SettleParams{SubjectID: id, ID: rid, InputTokens: &in, OutputTokens: &out})
 		return err
 	})
+	if err != nil {
+		return budgetError(err)
+	}
+	return nil
 }
 
 func balance(total, delta int64, limit *int64, denied error) (int64, error) {

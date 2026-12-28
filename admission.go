@@ -35,6 +35,8 @@ type Limits struct {
 
 // BudgetStore atomically reserves tokens before dispatch and replaces the hold
 // with actual usage on the original day. Identical settlements are idempotent.
+// Reserve returns an empty ID on denial or rollback. If commit is uncertain,
+// it returns the known ID with an error so the caller can reconcile the hold.
 type BudgetStore interface {
 	Reserve(ctx context.Context, subject string, source Source, estimate int64, limits Limits) (string, error)
 	Settle(ctx context.Context, subject, reservation string, usage Usage) error
@@ -90,7 +92,7 @@ func (a Admission) reserve(ctx context.Context, id string, c Choice, r Request) 
 	}
 	receipt, err := a.Store.Reserve(ctx, id, c.Source, int64(len(data))+int64(r.MaxTokens), limits)
 	if err != nil || receipt == "" {
-		return "", budgetError(err)
+		return receipt, budgetError(err)
 	}
 	return receipt, nil
 }

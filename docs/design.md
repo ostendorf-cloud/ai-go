@@ -36,7 +36,9 @@ Grant the trusted runtime role SELECT, INSERT and UPDATE on public.ai_operator_t
 
 Before dispatch, the store reserves one token per JSON request byte, including framing and schema, plus MaxTokens. The store checks the installation first. ErrInstallationLimit, ErrOperatorLimit and ErrOwnLimit identify the exhausted allowance. Estimates can differ from provider counts. Settlement refunds unused tokens or books the full overage against the original UTC day, even for refused, truncated or invalid answers. Limits cannot guarantee a billing ceiling.
 
-Use CompleteWithReservation to retain the ID alongside the authorized subject. An empty ID means no reservation. Check errors.Is for ErrAccounting even when another error accompanies it. If counts are incomplete or settlement fails, the hold stays open without expiry. Once you have reliable input and output counts, call Store.Settle with a fresh context, the same subject and ID and both counts. Zero is valid. Identical retries succeed. Different counts return ErrSettlementConflict. Never repeat the completion to recover a charge.
+Keep the ID from CompleteWithReservation with the authorized subject. An empty ID means no reservation. Check for ErrAccounting with errors.Is even when another error accompanies it. If the database confirmation is lost during reservation, the service returns the known ID with ErrAccounting and sends no request. The hold may exist. Only if you can confirm that no request went out, settle that hold with zero input and zero output tokens.
+
+If usage is incomplete, the hold stays open without expiry. Once both counts are reliable, call BudgetStore.Settle with a fresh context, the same subject and ID and both counts. If settlement fails, the database may already have recorded the counts. Retry BudgetStore.Settle with identical counts. This charges usage only once. Different counts return ErrSettlementConflict. Never repeat the completion to recover a charge.
 
 ## Planned extensions
 

@@ -10,6 +10,7 @@ import (
 )
 
 type ledger struct {
+	uncertain             bool
 	estimate              int64
 	limits                Limits
 	settlements           int
@@ -21,6 +22,9 @@ func (l *ledger) Reserve(_ context.Context, id string, src Source, n int64, limi
 		return "", ErrInvalid
 	}
 	l.estimate, l.limits = n, limits
+	if l.reserveErr != nil && !l.uncertain {
+		return "", l.reserveErr
+	}
 	return "hold", l.reserveErr
 }
 
@@ -79,6 +83,25 @@ func TestAdmission(t *testing.T) {
 	must(t, err)
 	if _, id, err := s.CompleteWithReservation(ctx, "a", sample()); err != nil || id != "" || len(f.Calls) != 1 {
 		t.Fatal(id, err)
+	}
+}
+
+func TestUnconfirmedReservation(t *testing.T) {
+	t.Parallel()
+	f := &Script{Steps: []Step{{Result: Result{Answer: "ok", Finish: Finished}}}}
+	c := Config{Operator: &Credentials{Model{OpenAI, "https://example.org/v1", "test"}, NewSecret("fixture")}, Executor: f}
+	l := &ledger{uncertain: true, reserveErr: errors.New("private")}
+	n := int64(1000)
+	s, err := NewWithAdmission(c, nil, Secret{}, Admission{OperatorLimit: &n, Store: l})
+	must(t, err)
+	_, id, err := s.CompleteWithReservation(t.Context(), "a", sample())
+	if !errors.Is(err, ErrAccounting) || err.Error() != ErrAccounting.Error() || id != "hold" || len(f.Calls) != 0 || l.settlements != 0 {
+		t.Fatalf("reservation %q, error %v, calls %d, settlements %d", id, err, len(f.Calls), l.settlements)
+	}
+	zero := 0
+	must(t, l.Settle(t.Context(), "a", id, Usage{&zero, &zero}))
+	if l.settlements != 1 || len(f.Calls) != 0 {
+		t.Fatal("expected only a zero usage settlement")
 	}
 }
 

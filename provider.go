@@ -249,8 +249,8 @@ func (s *Service) Complete(ctx context.Context, id string, r Request) (Result, e
 	return result, err
 }
 
-// CompleteWithReservation returns the reservation ID even on execution or
-// settlement failure. An empty ID means no reservation was made.
+// CompleteWithReservation returns the known ID even if reservation commit,
+// execution or settlement fails. An empty ID means no reservation was made.
 func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Request) (Result, string, error) {
 	if !r.valid() {
 		return Result{}, "", ErrInvalid
@@ -261,7 +261,7 @@ func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Requ
 	}
 	receipt, err := s.admission.reserve(ctx, id, c, r)
 	if err != nil {
-		return Result{}, "", err
+		return Result{}, receipt, err
 	}
 	result, err := s.execute(ctx, c, key, r)
 	if receipt != "" && result.Usage.complete() {

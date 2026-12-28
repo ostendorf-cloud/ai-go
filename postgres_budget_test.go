@@ -9,7 +9,30 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func TestReservationOutcome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"lost reply", errors.New("private"), "hold"},
+		{"rollback", pgx.ErrTxCommitRollback, ""},
+		{"rejected commit", &pgconn.PgError{Severity: "ERROR"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, err := reservationOutcome("hold", tc.err)
+			if id != tc.want || !errors.Is(err, ErrAccounting) {
+				t.Fatal(id, err)
+			}
+		})
+	}
+}
 
 func TestBudgetRace(t *testing.T) {
 	t.Parallel()
