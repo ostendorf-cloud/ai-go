@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +148,107 @@ func TestCapabilitySelection(t *testing.T) {
 	d, err = s.CheckCapability(ctx, "a", CapabilityJSONSchema, 0)
 	if err != nil || d.Source != Operator || d.Provider != OpenAI || store.reads != 3 || len(script.Calls) != 2 {
 		t.Fatal(d, err)
+	}
+}
+
+func TestOwnDraft(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := emptyDatabase(t)
+	must(t, Migrate(ctx, p))
+	db := Postgres{runtimePool(t, p, 2)}
+	store := &countedStore{Store: db}
+	key := NewSecret(strings.Repeat("x", 32))
+	draft := Credentials{Model{OpenAI, "https://demo.example", "draft"}, NewSecret("replacement")}
+	zero, limit := int64(0), int64(5000)
+	tokens := 1
+	ok := Step{Result: Result{Finish: Finished, Answer: `{"value":7}`, Usage: Usage{&tokens, &tokens}}}
+	script := &Script{Steps: []Step{ok, ok, {Err: ErrProvider}}}
+	config := Config{AllowOwn: true, Operator: capabilityOperator(), OperatorReasoningEffort: "high", Executor: script}
+	s, err := NewWithAdmission(config, store, key, Admission{Store: db, InstallationLimit: &zero, OwnLimit: &limit})
+	must(t, err)
+	d, err := s.CheckOwnCapability(ctx, "a", draft, CapabilityJSONSchema, 0)
+	if err != nil || d.Status != Supported || d.Source != Own || d.ReservationID == "" || store.reads != 0 {
+		t.Fatal(d, err)
+	}
+	record, err := db.Read(ctx, "a")
+	must(t, err)
+	if record != nil {
+		t.Fatal("draft persisted")
+	}
+	saved := Credentials{Model{OpenAI, draft.Model.Endpoint, "saved"}, NewSecret("original")}
+	must(t, s.Save(ctx, "a", saved))
+	before, err := db.Read(ctx, "a")
+	must(t, err)
+	retained := Credentials{Model: draft.Model}
+	_, k, err := s.selectDraft(ctx, "a", retained)
+	if err != nil || k.value() != saved.Key.value() {
+		t.Fatal("wrong retained key")
+	}
+	_, k, err = s.selectDraft(ctx, "a", draft)
+	if err != nil || k.value() != draft.Key.value() {
+		t.Fatal("wrong replacement key")
+	}
+	d, err = s.CheckOwnCapability(ctx, "a", retained, CapabilityJSONSchema, 42)
+	if err != nil || d.Status != Supported {
+		t.Fatal(d, err)
+	}
+	d, err = s.CheckOwnCapability(ctx, "a", draft, CapabilityTools, 42)
+	if !errors.Is(err, ErrProvider) || d.ReservationID == "" || d.Usage.complete() {
+		t.Fatal(d, err)
+	}
+	disabled, err := New(Config{Operator: capabilityOperator(), Executor: script}, db, key)
+	must(t, err)
+	limited, err := NewWithAdmission(config, db, key, Admission{Store: db, OwnLimit: &zero})
+	must(t, err)
+	for _, tc := range []struct {
+		name    string
+		s       *Service
+		id      string
+		c       Credentials
+		feature Capability
+		cap     int
+		want    error
+	}{
+		{"disabled", disabled, "a", draft, CapabilityTools, 0, ErrForbidden},
+		{"budget", limited, "a", draft, CapabilityTools, 0, ErrOwnLimit},
+		{"subject", s, " ", draft, CapabilityTools, 0, ErrInvalid},
+		{"missing", s, "b", retained, CapabilityTools, 0, ErrInvalid},
+		{"endpoint", s, "a", Credentials{Model: capabilityOperator().Model}, CapabilityTools, 0, ErrInvalid},
+		{"provider", s, "a", Credentials{Model: Model{Claude, draft.Model.Endpoint, "demo"}}, CapabilityTools, 0, ErrInvalid},
+		{"empty", s, "a", Credentials{draft.Model, NewSecret("")}, CapabilityTools, 0, ErrInvalid},
+		{"feature", s, "a", draft, "unknown", 0, ErrInvalid},
+		{"limit", s, "a", draft, CapabilityTools, -1, ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tc.s.CheckOwnCapability(ctx, tc.id, tc.c, tc.feature, tc.cap); !errors.Is(err, tc.want) {
+				t.Fatal(err)
+			}
+		})
+	}
+	after, err := db.Read(ctx, "a")
+	must(t, err)
+	if before.model != after.model || before.sealed.value() != after.sealed.value() || len(script.Calls) != 3 {
+		t.Fatal("draft changed storage or attempt count")
+	}
+	for _, c := range script.Calls {
+		if c != (Choice{draft.Model, Own}) {
+			t.Fatal("draft substituted")
+		}
+	}
+}
+
+func TestDocumentedReasons(t *testing.T) {
+	t.Parallel()
+	english, err := os.ReadFile("docs/design.md")
+	must(t, err)
+	german, err := os.ReadFile("docs/design.de.md")
+	must(t, err)
+	for path, b := range map[string][]byte{"English": english, "German": german} {
+		for _, reason := range []DiagnosticReason{ReasonKeyRefused, ReasonModelUnknown, ReasonUnreachable, ReasonFeatureUnsupported, ReasonProviderLimit, ReasonUnclear} {
+			if strings.Count(string(b), "| `"+string(reason)+"` |") != 1 {
+				t.Errorf("%s: check %s", path, reason)
+			}
+		}
 	}
 }

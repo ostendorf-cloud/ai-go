@@ -74,7 +74,7 @@ func NewWithAdmission(c Config, store Store, key Secret, a Admission) (*Service,
 	return s, nil
 }
 
-func (a Admission) reserve(ctx context.Context, id string, c Choice, r Request) (string, error) {
+func (a Admission) reserve(ctx context.Context, id string, c Choice, r Request, effort string) (string, error) {
 	limits := Limits{Subject: copyLimit(a.OwnLimit)}
 	if c.Source == Operator {
 		if a.OperatorSubjects != nil && !slices.Contains(a.OperatorSubjects, id) {
@@ -85,7 +85,7 @@ func (a Admission) reserve(ctx context.Context, id string, c Choice, r Request) 
 	if limits.Installation == nil && limits.Subject == nil {
 		return "", nil
 	}
-	_, body := payload(c.Model, r)
+	_, body := payload(c.Model, r, effort)
 	data, err := json.Marshal(body)
 	if err != nil || int64(len(data)) > math.MaxInt64-int64(r.MaxTokens) {
 		return "", ErrAccounting

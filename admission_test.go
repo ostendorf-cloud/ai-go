@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 )
 
 type ledger struct {
+	own                   bool
 	uncertain             bool
 	estimate              int64
 	limits                Limits
@@ -18,7 +20,7 @@ type ledger struct {
 }
 
 func (l *ledger) Reserve(_ context.Context, id string, src Source, n int64, limits Limits) (string, error) {
-	if id != "a" || src != Operator {
+	if id != "a" || !l.own && src != Operator || l.own && src != Own {
 		return "", ErrInvalid
 	}
 	l.estimate, l.limits = n, limits
@@ -137,5 +139,27 @@ func TestSettlement(t *testing.T) {
 				t.Fatal("replayed")
 			}
 		})
+	}
+}
+
+func TestDraftEstimate(t *testing.T) {
+	t.Parallel()
+	limit := int64(5000)
+	tokens := 3
+	step := Step{Result: Result{Answer: `{"value":7}`, Finish: Finished, Usage: Usage{Input: &tokens}}}
+	f := &Script{Steps: []Step{step, step}}
+	l := &ledger{}
+	op := capabilityOperator()
+	reference, err := NewWithAdmission(Config{Operator: op, Executor: f}, nil, Secret{}, Admission{Store: l, OperatorLimit: &limit})
+	must(t, err)
+	_, err = reference.CheckCapability(t.Context(), "a", CapabilityJSONSchema, 1024)
+	must(t, err)
+	own := &ledger{own: true}
+	s, err := NewWithAdmission(Config{Operator: op, OperatorReasoningEffort: "high", AllowOwn: true, Executor: f}, &countedStore{}, NewSecret(strings.Repeat("x", 32)), Admission{Store: own, OwnLimit: &limit})
+	must(t, err)
+	d, err := s.CheckOwnCapability(t.Context(), "a", *op, CapabilityJSONSchema, 0)
+	must(t, err)
+	if own.estimate != l.estimate || own.limits.Installation != nil || own.limits.Subject == nil || *own.limits.Subject != limit || own.settlements != 0 || d.ReservationID != "hold" || d.Usage.Input == nil || d.Usage.Output != nil || d.Status != Supported {
+		t.Fatal("draft budget or open hold changed", d)
 	}
 }

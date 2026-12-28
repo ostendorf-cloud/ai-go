@@ -252,38 +252,42 @@ func (s *Service) Complete(ctx context.Context, id string, r Request) (Result, e
 // CompleteWithReservation returns the known ID even if reservation commit,
 // execution or settlement fails. An empty ID means no reservation was made.
 func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Request) (Result, string, error) {
-	out, err := s.complete(ctx, id, r)
+	out, err := s.complete(ctx, id, r, nil)
 	return out.result, out.receipt, err
 }
 
 type completion struct {
-	result      Result
-	source      Source
-	provider    Provider
-	receipt     string
-	unsupported bool
-	valid       bool
+	result   Result
+	source   Source
+	provider Provider
+	receipt  string
+	reason   DiagnosticReason
+	valid    bool
 }
 
-func (s *Service) complete(ctx context.Context, id string, r Request) (completion, error) {
+func (s *Service) complete(ctx context.Context, id string, r Request, draft *Credentials) (completion, error) {
 	if !r.valid() {
 		return completion{}, ErrInvalid
 	}
-	c, key, err := s.selectModel(ctx, id)
+	var c Choice
+	var key Secret
+	var err error
+	if draft == nil {
+		c, key, err = s.selectModel(ctx, id)
+	} else {
+		c, key, err = s.selectDraft(ctx, id, *draft)
+	}
 	if err != nil {
 		return completion{}, err
 	}
 	out := completion{source: c.Source, provider: c.Model.Provider}
-	out.receipt, err = s.admission.reserve(ctx, id, c, r)
+	effort, n := s.options(c.Source)
+	out.receipt, err = s.admission.reserve(ctx, id, c, r, effort)
 	if err != nil {
 		return out, err
 	}
-	out.result, err = s.execute(ctx, c, key, r)
+	out.result, out.reason, err = s.execute(ctx, c, key, r, effort, n)
 	out.valid = err == nil
-	if errors.Is(err, errUnsupportedFeature) {
-		out.unsupported = true
-		err = ErrProvider
-	}
 	if out.receipt != "" && out.result.Usage.complete() {
 		if e := s.admission.Store.Settle(ctx, id, out.receipt, out.result.Usage); e != nil {
 			err = errors.Join(err, ErrAccounting)
@@ -295,25 +299,40 @@ func (s *Service) complete(ctx context.Context, id string, r Request) (completio
 	return out, err
 }
 
-func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request) (Result, error) {
+func (s *Service) options(source Source) (string, network) {
+	if source == Operator {
+		return s.effort, network{local: s.local}
+	}
+	return "", network{local: s.allowOwn && s.localOwn}
+}
+
+func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request, effort string, n network) (Result, DiagnosticReason, error) {
 	var err error
 	var result Result
 	if s.executor != nil {
 		result, err = s.executor.Execute(ctx, c, r)
 	} else {
-		result, err = send(ctx, c.Model, key, r, network{local: c.Source == Operator && s.local})
+		result, err = send(ctx, c.Model, key, r, effort, n)
 	}
+	var evidence *wireFailure
+	errors.As(err, &evidence)
 	err = r.checkResult(result, err)
+	var reason DiagnosticReason
+	if evidence != nil {
+		reason = evidence.reason
+	} else if errors.Is(err, ErrProvider) || errors.Is(err, ErrAnswer) || errors.Is(err, ErrTruncated) || errors.Is(err, ErrRefused) || errors.Is(err, ErrTransport) {
+		reason = ReasonUnclear
+	}
 	if err != nil {
 		result.Answer = ""
 		result.ToolCalls = nil
 	}
-	return result, err
+	return result, reason, err
 }
 
 func (r Request) checkResult(result Result, err error) error {
 	if err != nil {
-		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, errUnsupportedFeature, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
+		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
 			if errors.Is(err, target) {
 				return target
 			}

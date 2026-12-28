@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -27,7 +28,7 @@ func (s *Schema) definition() object {
 	return object{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 }
 
-func payload(m Model, r Request) (string, object) {
+func payload(m Model, r Request, effort string) (string, object) {
 	body := object{"model": m.Name}
 	var tools []object
 	for _, tool := range r.Tools {
@@ -51,10 +52,20 @@ func payload(m Model, r Request) (string, object) {
 			r.Messages = r.Messages[1:]
 		}
 		body["messages"] = claudeMessages(r.Messages)
+		config := object{}
 		if r.Schema != nil {
-			body["output_config"] = object{"format": object{"type": "json_schema", "schema": r.Schema.definition()}}
+			config["format"] = object{"type": "json_schema", "schema": r.Schema.definition()}
+		}
+		if effort != "" {
+			config["effort"] = effort
+		}
+		if len(config) > 0 {
+			body["output_config"] = config
 		}
 		return "/messages", body
+	}
+	if effort != "" {
+		body["reasoning_effort"] = effort
 	}
 	body["messages"] = openAIMessages(r.Messages)
 	body["max_completion_tokens"] = r.MaxTokens
@@ -124,13 +135,22 @@ func failure(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errUnreachable) {
+			return &wireFailure{context.DeadlineExceeded, ReasonUnreachable}
+		}
 		return context.DeadlineExceeded
+	}
+	if errors.Is(err, errDestination) {
+		return &wireFailure{ErrTransport, ""}
+	}
+	if errors.Is(err, errUnreachable) {
+		return &wireFailure{ErrTransport, ReasonUnreachable}
 	}
 	return ErrTransport
 }
 
-func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result, error) {
-	suffix, body := payload(m, r)
+func send(ctx context.Context, m Model, k Secret, r Request, effort string, n network) (Result, error) {
+	suffix, body := payload(m, r, effort)
 	data, err := json.Marshal(body)
 	if err != nil {
 		return Result{}, ErrInvalid
@@ -143,7 +163,7 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	if m.Provider == Claude {
 		req.Header.Set("x-api-key", k.value())
 		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
+	} else if k.get != nil {
 		req.Header.Set("Authorization", "Bearer "+k.value())
 	}
 	n.plaintext = req.URL.Scheme == "http"
@@ -159,10 +179,11 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	}
 	result, err := decode(m.Provider, b)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusBadRequest && m.Provider == OpenAI && len(b) <= limit && r.featureRejected(b) {
-			return Result{Usage: result.Usage}, errUnsupportedFeature
+		reason := ReasonUnclear
+		if len(b) <= limit {
+			reason = r.rejection(m.Provider, resp.StatusCode, b)
 		}
-		return Result{Usage: result.Usage}, ErrProvider
+		return Result{Usage: result.Usage}, &wireFailure{ErrProvider, reason}
 	}
 	if len(b) > limit {
 		return Result{}, ErrAnswer
@@ -170,22 +191,55 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	return result, err
 }
 
-var errUnsupportedFeature = errors.New("unsupported feature")
+type wireFailure struct {
+	error
+	reason DiagnosticReason
+}
 
-// Claude's generic invalid_request_error does not identify a feature.
-func (r Request) featureRejected(body []byte) bool {
+func (e *wireFailure) Unwrap() error { return e.error }
+
+// Require the status, type and code to agree. Never inspect error prose.
+func (r Request) rejection(provider Provider, status int, body []byte) DiagnosticReason {
 	var response struct {
 		Error struct{ Type, Code, Param string }
 	}
-	if json.Unmarshal(body, &response) != nil || response.Error.Type != "invalid_request_error" {
-		return false
+	if len(body) > 0 && (!utf8.Valid(body) || json.Unmarshal(body, &response) != nil) {
+		return ReasonUnclear
 	}
-	switch response.Error.Code {
+	e := response.Error
+	matches := func(value string, allowed ...string) bool { return value == "" || slices.Contains(allowed, value) }
+	switch status {
+	case http.StatusUnauthorized:
+		if matches(e.Type, "authentication_error", "invalid_request_error") && matches(e.Code, "invalid_api_key") && matches(e.Param, "api_key") {
+			return ReasonKeyRefused
+		}
+	case http.StatusNotFound:
+		if matches(e.Type, "invalid_request_error", "not_found_error") && e.Code == "model_not_found" && matches(e.Param, "model") {
+			return ReasonModelUnknown
+		}
+	case http.StatusTooManyRequests, http.StatusPaymentRequired, http.StatusForbidden, http.StatusBadRequest:
+		if status == http.StatusBadRequest && provider == OpenAI && e.Type == "invalid_request_error" && r.featureRejected(e.Code, e.Param) {
+			return ReasonFeatureUnsupported
+		}
+		if !matches(e.Param, "tokens", "requests") {
+			return ReasonUnclear
+		}
+		if (e.Code == "insufficient_quota" || e.Code == "quota_exceeded") && matches(e.Type, "insufficient_quota", "invalid_request_error", "quota_exceeded") {
+			return ReasonProviderLimit
+		}
+		if status == http.StatusTooManyRequests && matches(e.Code, "rate_limit_exceeded") && matches(e.Type, "rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "tokens", "requests") {
+			return ReasonProviderLimit
+		}
+	}
+	return ReasonUnclear
+}
+
+func (r Request) featureRejected(code, param string) bool {
+	switch code {
 	case "unsupported_parameter":
-		return r.Schema != nil && response.Error.Param == "response_format" ||
-			len(r.Tools) > 0 && response.Error.Param == "tools"
+		return r.Schema != nil && param == "response_format" || len(r.Tools) > 0 && param == "tools"
 	case "unsupported_value":
-		return r.Schema != nil && response.Error.Param == "response_format.type"
+		return r.Schema != nil && param == "response_format.type"
 	}
 	return false
 }
@@ -239,6 +293,9 @@ func decode(p Provider, b []byte) (Result, error) {
 			}
 			var text strings.Builder
 			for _, part := range parts {
+				if part.Type == "thinking" || part.Type == "redacted_thinking" {
+					continue
+				}
 				if part.Type == "tool_use" {
 					r.ToolCalls = append(r.ToolCalls, ToolCall{ID: part.ID, Name: part.Name, Arguments: part.Input})
 					continue
@@ -259,8 +316,9 @@ func decode(p Provider, b []byte) (Result, error) {
 		Choices []struct {
 			Finish  string `json:"finish_reason"`
 			Message struct {
-				Content, Refusal string
-				Calls            json.RawMessage `json:"tool_calls"`
+				Content json.RawMessage
+				Refusal string
+				Calls   json.RawMessage `json:"tool_calls"`
 			}
 		}
 	}
@@ -269,13 +327,15 @@ func decode(p Provider, b []byte) (Result, error) {
 	}
 	v := a.Choices[0]
 	switch {
-	case v.Message.Refusal != "" || v.Finish == "content_filter":
-		r.Finish = Refused
 	case v.Finish == "length":
 		r.Finish = Truncated
+	case v.Message.Refusal != "" || v.Finish == "content_filter":
+		r.Finish = Refused
 	case v.Finish == "stop" || v.Finish == "tool_calls":
 		r.Finish = Finished
-		r.Answer = v.Message.Content
+		if v.Message.Content != nil && json.Unmarshal(v.Message.Content, &r.Answer) != nil {
+			return r, ErrAnswer
+		}
 		if v.Finish == "tool_calls" {
 			r.Finish = ToolRequested
 		}

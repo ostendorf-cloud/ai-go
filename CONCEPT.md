@@ -12,7 +12,7 @@ Developers integrate the library. Operators decide whether people, households or
 
 For each request, ai-go selects the subject's own model when policy allows it and a record exists. Otherwise it selects the operator model. Without either it returns an error. It sends messages to an OpenAI compatible endpoint or Claude and returns text, validated JSON or tool calls with any reported usage. The app supplies the conversation history and pairs each tool reply with its call ID. Applications can restrict the operator model to named subjects. Before a paid call, the library can reserve tokens against daily UTC limits for the installation and the subject. Own models have a separate limit per subject. Reported usage replaces the reservation on its original day.
 
-An authorized application can check one feature of the selected model with invented data. Each check asks for a structured answer or a single tool call. It reports whether that sample worked, who supplied the model, the provider and any usage. The same limits and charges apply as for other requests.
+An authorized application can check one feature of the selected model or an unsaved own model with invented data. Each check asks for a structured answer or a single tool call. It reports whether that sample worked, who supplied the model, the provider and any usage. A draft check leaves saved settings intact and uses the subject’s own budget. The same charges apply as for other requests.
 
 ## What it does not do
 

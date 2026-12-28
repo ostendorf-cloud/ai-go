@@ -55,3 +55,28 @@ Inspect Usage even on failure. A nil count means unknown. Keep ReservationID wit
 Pass `ai.Postgres{Pool: runtimePool}` and `ai.NewSecret(string(keyBytes))` to New with AllowOwn enabled. Call Save with Credentials, then read Settings for Model and HasKey. Remove deletes the current record. Use an empty Secret to retain a key. An explicitly empty credential fails validation.
 
 For a structured answer, set Request.Schema to `&ai.Schema{Name: "decision", Fields: map[string]string{"accept": "boolean"}}`. Integer fields require integer notation without a decimal point or exponent. Start with an optional system message. Set MaxTokens to a positive output limit. Use ErrRefused, ErrTruncated and ErrAnswer to distinguish unusable results. ErrProvider indicates a provider error and ErrTransport indicates a connection failure. Cancellation and deadlines use context errors.
+
+## Operator settings
+
+For a local server, set `Operator` to `&ai.Credentials{Model: ai.Model{Provider: ai.OpenAI, Endpoint: "http://127.0.0.1:8080/v1", Name: "demo"}}` and set `AllowLocalOperator: true`. Omitting Key sends no Authorization header. An explicit empty key is invalid. A supplied key uses Bearer authentication on OpenAI. Claude and all own models require a key.
+
+Both local access flags are booleans and default to false. HTTP exposes credentials and messages in transit. Only the operator can use HTTP, and every address must be private or loopback. With `AllowOwn: true, AllowLocalOwn: true`, subjects can direct HTTPS requests to internal services. Restrict outbound traffic independently. The operator flag has no effect on own models.
+
+Set `OperatorReasoningEffort: "high"` for the operator alone. The empty string leaves the provider default. Both protocols accept low, medium, high, xhigh and max in configuration. OpenAI also accepts minimal and none. Check the model’s supported levels before use. OpenAI receives reasoning_effort and max_completion_tokens. Claude receives output_config.effort and max_tokens. Verify that compatible servers honor the output cap. If ErrTruncated occurs, account for the attempt first. You can authorize a separate, potentially billable request with a larger cap. The library never retries.
+
+If your app uses zero for unlimited, pass nil for the corresponding daily limit. For example, start with `var budget *int64` and use `if daily != 0 { budget = &daily }` for an int64 setting. A pointer to zero blocks calls.
+
+## Check a draft
+
+Authorize the subject and check the destination and data location first. With AllowOwn enabled, call `service.CheckOwnCapability(ctx, id, draft, ai.CapabilityJSONSchema, 0)`. Supply a key for the first check or a change of provider or endpoint. Omit Key to reuse the same subject’s saved credential when only the model name changes. The service never saves the draft or substitutes another model. The same samples and output caps apply. Reconcile ReservationID and Usage under OwnLimit as for a saved model.
+
+Use keyed Config and Diagnostic literals. Translate Status first. For Unsupported, name the Capability that failed. For Inconclusive, use Reason to suggest a next step. An empty reason means success or a local error. Check the error separately, including ErrAccounting.
+
+| Reason | Message |
+| --- | --- |
+| `key_refused` | Check the access key. |
+| `model_unknown` | Check the model name. |
+| `unreachable` | The address lookup or connection failed. |
+| `feature_unsupported` | The provider rejected this feature. |
+| `provider_limit` | Check the provider’s rate or usage limit. |
+| `unclear` | The response did not establish support. |

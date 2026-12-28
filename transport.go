@@ -4,10 +4,16 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"time"
+)
+
+var (
+	errUnreachable = errors.New("unreachable")
+	errDestination = errors.New("destination denied")
 )
 
 type network struct {
@@ -51,15 +57,19 @@ func (n network) connect(ctx context.Context, proto, addr string) (net.Conn, err
 	}
 	ips, err := n.lookup(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
-		return nil, ErrTransport
+		return nil, errors.Join(ErrTransport, errUnreachable, err)
 	}
 	for _, ip := range ips {
 		trusted := n.local && (ip.Unmap().IsLoopback() || ip.Unmap().IsPrivate())
 		if !trusted && (n.plaintext || !public(ip)) {
-			return nil, ErrTransport
+			return nil, errors.Join(ErrTransport, errDestination)
 		}
 	}
-	return n.dial(ctx, proto, net.JoinHostPort(ips[0].Unmap().String(), port))
+	conn, err := n.dial(ctx, proto, net.JoinHostPort(ips[0].Unmap().String(), port))
+	if err != nil {
+		return nil, errors.Join(errUnreachable, err)
+	}
+	return conn, nil
 }
 
 // Each POST gets a fresh connection. Replaying a paid request risks a double charge.

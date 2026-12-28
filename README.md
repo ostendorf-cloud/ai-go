@@ -41,6 +41,8 @@ The example returns `Blue`. For a live request, omit `Executor`, set the operato
 
 Authorize the subject and check where data may go before calling `service.CheckCapability(ctx, id, ai.CapabilityJSONSchema, 0)`. This asks for one invented JSON object. Use `ai.CapabilityTools` separately to request one tool call without executing it. Each check selects the model again and tests one sample. Checking both can mean two paid requests, including input and output charges for unusable answers.
 
+Use `service.CheckOwnCapability(ctx, id, draft, ai.CapabilityTools, 0)` to check unsaved credentials without changing the saved model. Translate `Diagnostic.Reason` for the user. The [design guide](docs/design.md#operator-settings) covers keyless endpoints, reasoning effort and separate network permissions.
+
 Zero allows 1,024 output tokens. Pass a positive limit to override it. Reasoning can consume that allowance and cause truncation. Inspect status, error and usage as in the [offline example](example_test.go). Keep the reservation ID for [reconciliation](docs/design.md#daily-token-limits).
 
 ## 📚 Documentation
