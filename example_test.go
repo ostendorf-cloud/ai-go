@@ -4,6 +4,7 @@ package ai_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/ostendorf-cloud/ai-go"
@@ -30,4 +31,61 @@ func ExampleService_Complete() {
 	}
 	fmt.Println(result.Answer)
 	// Output: Blue
+}
+
+func ExampleService_Complete_tools() {
+	ctx := context.Background()
+	const subject = "demo"
+	script := &ai.Script{Steps: []ai.Step{
+		{Result: ai.Result{Finish: ai.ToolRequested, ToolCalls: []ai.ToolCall{
+			{ID: "a", Name: "stock", Arguments: json.RawMessage(`{"item":"pen"}`)},
+		}}},
+		{Result: ai.Result{Finish: ai.Finished, Answer: "Three pens remain."}},
+	}}
+	service, err := ai.New(ai.Config{
+		Operator: &ai.Credentials{
+			Model: ai.Model{Provider: ai.OpenAI, Endpoint: "https://model.example/v1", Name: "demo"},
+			Key:   ai.NewSecret("offline"),
+		},
+		Executor: script,
+	}, nil, ai.Secret{})
+	if err != nil {
+		panic(err)
+	}
+
+	request := ai.Request{
+		Messages:  []ai.Message{{Role: "user", Content: "How many pens remain?"}},
+		Tools:     []ai.Tool{{Name: "stock", Fields: map[string]string{"item": "string"}}},
+		MaxTokens: 100,
+	}
+	result, err := service.Complete(ctx, subject, request)
+	if err != nil {
+		panic(err)
+	}
+	if result.Finish != ai.ToolRequested || len(result.ToolCalls) != 1 {
+		return
+	}
+	call := result.ToolCalls[0]
+	var args map[string]string
+	if call.Name != "stock" || json.Unmarshal(call.Arguments, &args) != nil || len(args) != 1 || args["item"] != "pen" {
+		return
+	}
+
+	// Only the demo subject may read pen stock.
+	allowed := map[string]string{"demo": "pen"}
+	if allowed[subject] != args["item"] {
+		return
+	}
+	stock := map[string]int{"pen": 3}
+	request.Messages = append(request.Messages,
+		ai.Message{Role: "assistant", Content: result.Answer, ToolCalls: result.ToolCalls},
+		ai.Message{Role: "tool", ToolCallID: call.ID, Content: fmt.Sprint(stock[args["item"]])},
+	)
+	request.Tools = nil
+	final, err := service.Complete(ctx, subject, request)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(final.Answer)
+	// Output: Three pens remain.
 }
