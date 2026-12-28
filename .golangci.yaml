@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+version: "2"
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+linters:
+  enable:
+    - revive
+    - gosec
+    - errorlint
+    - bodyclose
+    - sqlclosecheck
+    - contextcheck
+    - gocritic
+    - misspell
+    - exhaustive
+    - noctx
+    - sloglint
+    - unconvert
+    - unparam
+  settings:
+    sloglint:
+      context: all
