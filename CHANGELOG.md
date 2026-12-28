@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.2.0](https://github.com/ostendorf-cloud/ai-go/compare/v0.1.0...v0.2.0) (2026-12-28)
+
+### Breaking Changes
+
+- add keyless operator models and draft capability checks ([#8](https://github.com/ostendorf-cloud/ai-go/pull/8))
+
+### Features
+
+- add synthetic model capability checks ([#5](https://github.com/ostendorf-cloud/ai-go/pull/5))
+
 ## v0.1.0 (2026-12-28)
 
 ### Breaking Changes
