@@ -72,6 +72,30 @@ func TestScope(t *testing.T) {
 		_, err = client.Exec(ctx, insert)
 		sqlError(t, err, "42501")
 	}
+	store := Postgres{Pool: client}
+	checkScope := func() {
+		t.Helper()
+		var clear bool
+		var visible int
+		must(t, client.QueryRow(ctx, "SELECT NULLIF(current_setting('ai.subject_id', true), '') IS NULL, (SELECT count(*) FROM ai_models)").Scan(&clear, &visible))
+		if !clear || visible != 0 {
+			t.Fatal("store left subject scope on pooled connection")
+		}
+	}
+	must(t, store.Edit(ctx, "a", func(*Record) (*Record, error) {
+		return &Record{Model{Claude, "https://example.org", "two"}, NewSecret("sealed")}, nil
+	}))
+	checkScope()
+	err = store.Edit(ctx, "b", func(r *Record) (*Record, error) {
+		if r == nil || r.model.Name != "one" {
+			t.Fatal("missing subject b")
+		}
+		return nil, ErrInvalid
+	})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	checkScope()
 	for _, q := range []string{"CREATE TABLE public.extra(id int)", "SELECT id FROM ai_go_version", "CREATE SCHEMA other"} {
 		_, err := client.Exec(ctx, q)
 		sqlError(t, err, "42501")
@@ -98,7 +122,7 @@ func TestSettings(t *testing.T) {
 	f := &Script{Steps: []Step{{Result: Result{Answer: "ok", Finish: Finished}}, {Err: errors.New("sentinel-own")}}}
 	s, err := New(Config{Operator: &op, AllowOwn: true, Executor: f}, store, key)
 	must(t, err)
-	if _, err = s.Resolve(ctx, " "); err != ErrInvalid {
+	if _, err = s.Resolve(ctx, " "); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	c, err := s.Resolve(ctx, "a")
@@ -106,7 +130,7 @@ func TestSettings(t *testing.T) {
 	if c.Source != Operator {
 		t.Fatal(c)
 	}
-	if err = s.Save(ctx, "a", Credentials{Model: own.Model}); err != ErrInvalid {
+	if err = s.Save(ctx, "a", Credentials{Model: own.Model}); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	must(t, s.Save(ctx, "a", own))
@@ -131,7 +155,7 @@ func TestSettings(t *testing.T) {
 	own.Model.Name = "second"
 	must(t, s.Save(ctx, "a", Credentials{Model: own.Model}))
 	for _, m := range []Model{{OpenAI, own.Model.Endpoint, "new"}, {Claude, op.Model.Endpoint, "new"}} {
-		if err = s.Save(ctx, "a", Credentials{Model: m}); err != ErrInvalid {
+		if err = s.Save(ctx, "a", Credentials{Model: m}); !errors.Is(err, ErrInvalid) {
 			t.Fatal(err)
 		}
 	}
@@ -140,10 +164,10 @@ func TestSettings(t *testing.T) {
 	if res.Answer != "ok" || f.Calls[0] != (Choice{own.Model, Own}) {
 		t.Fatal("wrong model")
 	}
-	if _, err = s.Complete(ctx, "a", sample()); err != ErrProvider || len(f.Calls) != 2 {
+	if _, err = s.Complete(ctx, "a", sample()); !errors.Is(err, ErrProvider) || len(f.Calls) != 2 {
 		t.Fatal(err)
 	}
-	if _, err = s.Complete(ctx, "b", sample()); err != ErrUnscripted || f.Calls[2].Source != Operator {
+	if _, err = s.Complete(ctx, "b", sample()); !errors.Is(err, ErrUnscripted) || f.Calls[2].Source != Operator {
 		t.Fatal(err)
 	}
 	own.Key = NewSecret("replacement")
@@ -160,7 +184,7 @@ func TestSettings(t *testing.T) {
 		if strings.HasPrefix(change, "subject") {
 			id = "b"
 		}
-		if _, err = s.Complete(ctx, id, sample()); err != ErrKey || len(f.Calls) != 3 {
+		if _, err = s.Complete(ctx, id, sample()); !errors.Is(err, ErrKey) || len(f.Calls) != 3 {
 			t.Fatal(err)
 		}
 		must(t, s.Remove(ctx, id))
@@ -168,7 +192,7 @@ func TestSettings(t *testing.T) {
 	}
 	disabled, err := New(Config{Operator: &op}, store, Secret{})
 	must(t, err)
-	if disabled.Save(ctx, "a", own) != ErrForbidden {
+	if !errors.Is(disabled.Save(ctx, "a", own), ErrForbidden) {
 		t.Fatal("policy")
 	}
 	c, err = disabled.Resolve(ctx, "a")
@@ -179,7 +203,7 @@ func TestSettings(t *testing.T) {
 	must(t, disabled.Remove(ctx, "a"))
 	empty, err := New(Config{AllowOwn: true}, store, key)
 	must(t, err)
-	if _, err = empty.Resolve(ctx, "a"); err != ErrNoModel {
+	if _, err = empty.Resolve(ctx, "a"); !errors.Is(err, ErrNoModel) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -191,7 +215,7 @@ func TestSettings(t *testing.T) {
 			if err := s.Save(ctx, "a", v); err != nil {
 				t.Error(err)
 			}
-			if err := s.Save(ctx, "a", Credentials{Model: v.Model}); err != nil && err != ErrInvalid {
+			if err := s.Save(ctx, "a", Credentials{Model: v.Model}); err != nil && !errors.Is(err, ErrInvalid) {
 				t.Error(err)
 			}
 		})
@@ -203,7 +227,7 @@ func TestSettings(t *testing.T) {
 		t.Fatal("mixed edits")
 	}
 	must(t, Down(ctx, p))
-	if _, err = s.Complete(ctx, "a", sample()); err != ErrStorage || len(f.Calls) != 3 {
+	if _, err = s.Complete(ctx, "a", sample()); !errors.Is(err, ErrStorage) || len(f.Calls) != 3 {
 		t.Fatal(err)
 	}
 }

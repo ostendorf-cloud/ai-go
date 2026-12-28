@@ -74,6 +74,7 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	} else {
 		req.Header.Set("Authorization", "Bearer "+k.value())
 	}
+	n.plaintext = req.URL.Scheme == "http"
 	resp, err := n.client().Do(req)
 	if err != nil {
 		return Result{}, failure(ctx, err)
@@ -94,13 +95,21 @@ func send(ctx context.Context, m Model, k Secret, r Request, n network) (Result,
 	return result, err
 }
 
+func count(raw json.RawMessage) *int {
+	var value *int
+	if json.Unmarshal(raw, &value) != nil || value == nil || *value < 0 {
+		return nil
+	}
+	return value
+}
+
 func decode(p Provider, b []byte) (Result, error) {
 	var envelope struct {
 		Usage struct {
-			Input      *int `json:"input_tokens"`
-			Output     *int `json:"output_tokens"`
-			Prompt     *int `json:"prompt_tokens"`
-			Completion *int `json:"completion_tokens"`
+			Input      json.RawMessage `json:"input_tokens"`
+			Output     json.RawMessage `json:"output_tokens"`
+			Prompt     json.RawMessage `json:"prompt_tokens"`
+			Completion json.RawMessage `json:"completion_tokens"`
 		}
 	}
 	if !utf8.Valid(b) || json.Unmarshal(b, &envelope) != nil {
@@ -108,7 +117,7 @@ func decode(p Provider, b []byte) (Result, error) {
 	}
 	u := envelope.Usage
 	if p == Claude {
-		r := Result{Usage: Usage{u.Input, u.Output}}
+		r := Result{Usage: Usage{count(u.Input), count(u.Output)}}
 		var a struct {
 			Stop    string `json:"stop_reason"`
 			Content []struct{ Type, Text string }
@@ -136,7 +145,7 @@ func decode(p Provider, b []byte) (Result, error) {
 		}
 		return r, nil
 	}
-	r := Result{Usage: Usage{u.Prompt, u.Completion}}
+	r := Result{Usage: Usage{count(u.Prompt), count(u.Completion)}}
 	var a struct {
 		Choices []struct {
 			Finish  string `json:"finish_reason"`

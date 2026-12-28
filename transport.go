@@ -11,9 +11,9 @@ import (
 )
 
 type network struct {
-	local  bool
-	lookup func(context.Context, string, string) ([]netip.Addr, error)
-	dial   func(context.Context, string, string) (net.Conn, error)
+	local, plaintext bool
+	lookup           func(context.Context, string, string) ([]netip.Addr, error)
+	dial             func(context.Context, string, string) (net.Conn, error)
 }
 
 var excluded = []netip.Prefix{
@@ -55,7 +55,7 @@ func (n network) connect(ctx context.Context, proto, addr string) (net.Conn, err
 	}
 	for _, ip := range ips {
 		trusted := n.local && (ip.Unmap().IsLoopback() || ip.Unmap().IsPrivate())
-		if !public(ip) && !trusted {
+		if !trusted && (n.plaintext || !public(ip)) {
 			return nil, ErrTransport
 		}
 	}

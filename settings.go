@@ -4,6 +4,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 )
@@ -47,9 +48,10 @@ func safeStore(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	switch err {
-	case ErrInvalid, ErrKey:
-		return err
+	for _, target := range []error{ErrInvalid, ErrKey} {
+		if errors.Is(err, target) {
+			return target
+		}
 	}
 	return ErrStorage
 }
@@ -80,7 +82,7 @@ func (s *Service) Save(ctx context.Context, id string, c Credentials) error {
 		if err != nil {
 			return nil, ErrKey
 		}
-		return &Record{m, NewSecret(string(a.Seal(nil, nil, []byte(c.Key.value()), binding(id, m))))}, nil
+		return &Record{m, NewSecret(string(a.Seal(nil, nil, []byte(c.Key.value()), binding(id, m))))}, nil //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires a nil nonce argument.
 	}))
 }
 

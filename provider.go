@@ -183,9 +183,10 @@ func (s *Service) Complete(ctx context.Context, id string, r Request) (Result, e
 	}
 	if err != nil {
 		result.Answer = ""
-		switch err {
-		case context.Canceled, context.DeadlineExceeded, ErrTransport, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted:
-			return result, err
+		for _, target := range []error{context.Canceled, context.DeadlineExceeded, ErrTransport, ErrProvider, ErrAnswer, ErrTruncated, ErrRefused, ErrUnscripted} {
+			if errors.Is(err, target) {
+				return result, target
+			}
 		}
 		return result, ErrProvider
 	}
