@@ -252,7 +252,7 @@ func (s *Service) Complete(ctx context.Context, id string, r Request) (Result, e
 // CompleteWithReservation returns the known ID even if reservation commit,
 // execution or settlement fails. An empty ID means no reservation was made.
 func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Request) (Result, string, error) {
-	out, err := s.complete(ctx, id, r)
+	out, err := s.complete(ctx, id, r, nil)
 	return out.result, out.receipt, err
 }
 
@@ -265,11 +265,18 @@ type completion struct {
 	valid       bool
 }
 
-func (s *Service) complete(ctx context.Context, id string, r Request) (completion, error) {
+func (s *Service) complete(ctx context.Context, id string, r Request, draft *Credentials) (completion, error) {
 	if !r.valid() {
 		return completion{}, ErrInvalid
 	}
-	c, key, err := s.selectModel(ctx, id)
+	var c Choice
+	var key Secret
+	var err error
+	if draft == nil {
+		c, key, err = s.selectModel(ctx, id)
+	} else {
+		c, key, err = s.selectDraft(ctx, id, *draft)
+	}
 	if err != nil {
 		return completion{}, err
 	}

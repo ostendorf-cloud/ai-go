@@ -56,27 +56,59 @@ func safeStore(ctx context.Context, err error) error {
 	return ErrStorage
 }
 
-// Save accepts an omitted key only for an unchanged destination.
-func (s *Service) Save(ctx context.Context, id string, c Credentials) error {
+func (s *Service) validateOwn(id string, c Credentials) error {
 	if !validText(id) || !validModel(c.Model, false) {
 		return ErrInvalid
 	}
 	if !s.allowOwn {
 		return ErrForbidden
 	}
+	if c.Key.get != nil && !validKey(c.Key) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (s *Service) retainedKey(id string, m Model, old *Record) (Secret, error) {
+	if old == nil || old.model.Provider != m.Provider || old.model.Endpoint != m.Endpoint {
+		return Secret{}, ErrInvalid
+	}
+	return s.open(id, *old)
+}
+
+func (s *Service) selectDraft(ctx context.Context, id string, c Credentials) (Choice, Secret, error) {
+	if err := ctx.Err(); err != nil {
+		return Choice{}, Secret{}, err
+	}
+	if err := s.validateOwn(id, c); err != nil {
+		return Choice{}, Secret{}, err
+	}
+	key := c.Key
+	if key.get == nil {
+		old, err := s.read(ctx, id)
+		if err != nil {
+			return Choice{}, Secret{}, err
+		}
+		key, err = s.retainedKey(id, c.Model, old)
+		if err != nil {
+			return Choice{}, Secret{}, err
+		}
+	}
+	return Choice{c.Model, Own}, key, nil
+}
+
+// Save accepts an omitted key only for an unchanged destination.
+func (s *Service) Save(ctx context.Context, id string, c Credentials) error {
+	if err := s.validateOwn(id, c); err != nil {
+		return err
+	}
 	return safeStore(ctx, s.store.Edit(ctx, id, func(old *Record) (*Record, error) {
 		m := c.Model
 		if c.Key.get == nil {
-			if old == nil || old.model.Provider != m.Provider || old.model.Endpoint != m.Endpoint {
-				return nil, ErrInvalid
-			}
-			if _, err := s.open(id, *old); err != nil {
+			if _, err := s.retainedKey(id, m, old); err != nil {
 				return nil, err
 			}
 			return &Record{m, old.sealed}, nil
-		}
-		if !validKey(c.Key) {
-			return nil, ErrInvalid
 		}
 		a, err := s.aead()
 		if err != nil {

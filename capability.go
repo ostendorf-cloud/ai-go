@@ -45,6 +45,17 @@ type Diagnostic struct {
 // overrides it. No tool runs. Check the error even when Status is Supported
 // because settlement can fail independently of the answer.
 func (s *Service) CheckCapability(ctx context.Context, id string, capability Capability, maxTokens int) (Diagnostic, error) {
+	return s.checkCapability(ctx, id, nil, capability, maxTokens)
+}
+
+// CheckOwnCapability checks an authorized subject's unsaved model under
+// the own-model budget. Omit Key only to reuse that subject's saved key
+// at the same provider and endpoint. The check can incur one charge.
+func (s *Service) CheckOwnCapability(ctx context.Context, id string, draft Credentials, capability Capability, maxTokens int) (Diagnostic, error) {
+	return s.checkCapability(ctx, id, &draft, capability, maxTokens)
+}
+
+func (s *Service) checkCapability(ctx context.Context, id string, draft *Credentials, capability Capability, maxTokens int) (Diagnostic, error) {
 	d := Diagnostic{Status: Inconclusive}
 	if maxTokens == 0 {
 		maxTokens = 1024
@@ -64,7 +75,7 @@ func (s *Service) CheckCapability(ctx context.Context, id string, capability Cap
 	}
 	d.Capability = capability
 	r.Messages = []Message{{Role: "user", Content: prompt}}
-	out, err := s.complete(ctx, id, r)
+	out, err := s.complete(ctx, id, r, draft)
 	d.Source, d.Provider = out.source, out.provider
 	d.Usage, d.ReservationID = out.result.Usage, out.receipt
 	switch {
