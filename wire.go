@@ -135,6 +135,9 @@ func failure(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errUnreachable) {
+			return &wireFailure{context.DeadlineExceeded, ReasonUnreachable}
+		}
 		return context.DeadlineExceeded
 	}
 	if errors.Is(err, errDestination) {

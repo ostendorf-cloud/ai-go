@@ -823,3 +823,41 @@ func TestOwnLocalChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionDeadlines(t *testing.T) {
+	t.Parallel()
+	expired, cancel := context.WithDeadline(t.Context(), time.Time{})
+	t.Cleanup(cancel)
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want DiagnosticReason
+	}{
+		{"dial", t.Context(), ReasonUnreachable},
+		{"dns", t.Context(), ReasonUnreachable},
+		{"caller", expired, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			timeout := fmt.Errorf("marker: %w", context.DeadlineExceeded)
+			n := network{
+				lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+					if tc.name == "dns" {
+						return nil, timeout
+					}
+					return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+				},
+				dial: func(context.Context, string, string) (net.Conn, error) {
+					return nil, timeout
+				},
+			}
+			op := capabilityOperator()
+			s, err := New(Config{Operator: op}, nil, Secret{})
+			must(t, err)
+			_, reason, err := s.execute(tc.ctx, Choice{op.Model, Operator}, op.Key, sample(), "", n)
+			if !errors.Is(err, context.DeadlineExceeded) || reason != tc.want || strings.Contains(fmt.Sprint(err), "marker") {
+				t.Fatal(reason, err)
+			}
+		})
+	}
+}
