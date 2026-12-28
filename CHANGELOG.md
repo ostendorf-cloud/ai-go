@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.3.0](https://github.com/ostendorf-cloud/ai-go/compare/v0.2.0...v0.3.0) (2026-12-28)
+
+### Features
+
+- track who supplied own model keys ([#11](https://github.com/ostendorf-cloud/ai-go/pull/11))
+
 ## [v0.2.0](https://github.com/ostendorf-cloud/ai-go/compare/v0.1.0...v0.2.0) (2026-12-28)
 
 ### Breaking Changes
