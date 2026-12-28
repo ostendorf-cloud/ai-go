@@ -23,12 +23,14 @@ func Down(ctx context.Context, pool *pgxpool.Pool) error { return postgres.Migra
 // Postgres uses a non-owner runtime pool.
 type Postgres struct{ Pool *pgxpool.Pool }
 
+// Read returns the subject record or nil if absent.
 func (p Postgres) Read(ctx context.Context, id string) (*Record, error) {
 	var result *Record
 	err := p.transaction(ctx, id, nil, &result)
 	return result, err
 }
 
+// Edit serializes changes for one subject and rolls back on callback errors.
 func (p Postgres) Edit(ctx context.Context, id string, edit func(*Record) (*Record, error)) error {
 	return p.transaction(ctx, id, edit, nil)
 }

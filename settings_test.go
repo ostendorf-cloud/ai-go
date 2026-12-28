@@ -75,10 +75,10 @@ func TestScope(t *testing.T) {
 	store := Postgres{Pool: client}
 	checkScope := func() {
 		t.Helper()
-		var clear bool
+		var scopeCleared bool
 		var visible int
-		must(t, client.QueryRow(ctx, "SELECT NULLIF(current_setting('ai.subject_id', true), '') IS NULL, (SELECT count(*) FROM ai_models)").Scan(&clear, &visible))
-		if !clear || visible != 0 {
+		must(t, client.QueryRow(ctx, "SELECT NULLIF(current_setting('ai.subject_id', true), '') IS NULL, (SELECT count(*) FROM ai_models)").Scan(&scopeCleared, &visible))
+		if !scopeCleared || visible != 0 {
 			t.Fatal("store left subject scope on pooled connection")
 		}
 	}

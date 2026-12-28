@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 )
 
+// Message pairs a conversation role with text.
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -25,6 +26,7 @@ type Schema struct {
 	Fields map[string]string
 }
 
+// Request contains ordered messages, an optional schema and an output limit.
 type Request struct {
 	Messages  []Message
 	Schema    *Schema
@@ -32,16 +34,20 @@ type Request struct {
 }
 
 type (
-	Usage  struct{ Input, Output *int }
+	// Usage reports token counts independently. A nil count means unknown.
+	Usage struct{ Input, Output *int }
+	// Finish describes how generation ended.
 	Finish string
 )
 
+// Completion states reported by providers.
 const (
 	Finished  Finish = "stop"
 	Refused   Finish = "refused"
 	Truncated Finish = "truncated"
 )
 
+// Result retains usage even when the answer is unusable.
 type Result struct {
 	Answer string
 	Finish Finish
@@ -53,6 +59,7 @@ type Executor interface {
 	Execute(context.Context, Choice, Request) (Result, error)
 }
 
+// Step supplies one scripted result and its error.
 type Step struct {
 	Result Result
 	Err    error
@@ -65,6 +72,7 @@ type Script struct {
 	Calls []Choice
 }
 
+// Execute records the choice and consumes the next step.
 func (f *Script) Execute(ctx context.Context, c Choice, _ Request) (Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

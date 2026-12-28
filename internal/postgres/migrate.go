@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Package postgres provides migrations and queries for subject settings.
 package postgres
 
 import (
@@ -15,6 +16,7 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+// Migrate applies pending migrations or rolls back one migration.
 func Migrate(ctx context.Context, pool *pgxpool.Pool, down bool) error {
 	files, err := fs.Sub(migrations, "migrations")
 	if err != nil {

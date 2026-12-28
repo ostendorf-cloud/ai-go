@@ -12,14 +12,18 @@ import (
 // Secret hides input even when nested in a formatted struct. Zero means omitted.
 type Secret struct{ get func() string }
 
+// NewSecret wraps an explicit value, including an empty string.
 func NewSecret(value string) Secret { return Secret{func() string { return value }} }
+
 func (k Secret) value() string {
 	if k.get == nil {
 		return ""
 	}
 	return k.get()
 }
-func (Secret) String() string   { return "[redacted]" }
+func (Secret) String() string { return "[redacted]" }
+
+// GoString redacts the value in Go syntax output.
 func (Secret) GoString() string { return "[redacted]" }
 
 func validKey(k Secret) bool {

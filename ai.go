@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 )
 
+// Service errors identify failures without exposing provider or store details.
 var (
 	ErrInvalid    = errors.New("invalid model settings or request")
 	ErrNoModel    = errors.New("no model configured")
@@ -23,15 +24,19 @@ var (
 	ErrUnscripted = errors.New("no scripted response")
 )
 
+// Provider identifies the wire protocol.
 type Provider string
 
+// Supported provider protocols.
 const (
 	OpenAI Provider = "openai"
 	Claude Provider = "claude"
 )
 
+// Source identifies who supplied the selected model.
 type Source string
 
+// A model comes from the operator or the subject.
 const (
 	Operator Source = "operator"
 	Own      Source = "own"
@@ -43,16 +48,19 @@ type Model struct {
 	Endpoint, Name string
 }
 
+// Settings reports the subject model without exposing its key.
 type Settings struct {
 	Model  Model
 	HasKey bool
 }
 
+// Choice describes the selected model and its source.
 type Choice struct {
 	Model  Model
 	Source Source
 }
 
+// Credentials supplies a model and its access key.
 type Credentials struct {
 	Model Model
 	Key   Secret
@@ -66,6 +74,7 @@ type Config struct {
 	Executor           Executor
 }
 
+// Service selects models and executes completion requests.
 type Service struct {
 	operator        *Credentials
 	allowOwn, local bool
