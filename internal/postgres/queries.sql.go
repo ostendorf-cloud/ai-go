@@ -12,6 +12,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const disableFiltering = `-- name: DisableFiltering :exec
+SELECT set_config('row_security', 'off', true)
+`
+
+func (q *Queries) DisableFiltering(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, disableFiltering)
+	return err
+}
+
 const ensureOperator = `-- name: EnsureOperator :exec
 INSERT INTO public.ai_operator_totals(day) VALUES ($1) ON CONFLICT DO NOTHING
 `
@@ -129,14 +138,15 @@ func (q *Queries) LockSubjectTotal(ctx context.Context, arg LockSubjectTotalPara
 }
 
 const read = `-- name: Read :one
-SELECT provider, endpoint, model, sealed_key FROM public.ai_models WHERE subject_id = $1
+SELECT provider, endpoint, model, sealed_key, supplier_id FROM public.ai_models WHERE subject_id = $1
 `
 
 type ReadRow struct {
-	Provider  string
-	Endpoint  string
-	Model     string
-	SealedKey []byte
+	Provider   string
+	Endpoint   string
+	Model      string
+	SealedKey  []byte
+	SupplierID *string
 }
 
 func (q *Queries) Read(ctx context.Context, subjectID string) (ReadRow, error) {
@@ -147,6 +157,32 @@ func (q *Queries) Read(ctx context.Context, subjectID string) (ReadRow, error) {
 		&i.Endpoint,
 		&i.Model,
 		&i.SealedKey,
+		&i.SupplierID,
+	)
+	return i, err
+}
+
+const readForEdit = `-- name: ReadForEdit :one
+SELECT provider, endpoint, model, sealed_key, supplier_id FROM public.ai_models WHERE subject_id = $1 FOR UPDATE
+`
+
+type ReadForEditRow struct {
+	Provider   string
+	Endpoint   string
+	Model      string
+	SealedKey  []byte
+	SupplierID *string
+}
+
+func (q *Queries) ReadForEdit(ctx context.Context, subjectID string) (ReadForEditRow, error) {
+	row := q.db.QueryRow(ctx, readForEdit, subjectID)
+	var i ReadForEditRow
+	err := row.Scan(
+		&i.Provider,
+		&i.Endpoint,
+		&i.Model,
+		&i.SealedKey,
+		&i.SupplierID,
 	)
 	return i, err
 }
@@ -160,20 +196,44 @@ func (q *Queries) Remove(ctx context.Context, subjectID string) error {
 	return err
 }
 
+const removeAllForSupplier = `-- name: RemoveAllForSupplier :exec
+DELETE FROM public.ai_models WHERE supplier_id = $1::text
+`
+
+func (q *Queries) RemoveAllForSupplier(ctx context.Context, supplier string) error {
+	_, err := q.db.Exec(ctx, removeAllForSupplier, supplier)
+	return err
+}
+
+const removeForSupplier = `-- name: RemoveForSupplier :exec
+DELETE FROM public.ai_models WHERE subject_id = $1 AND supplier_id = $2::text
+`
+
+type RemoveForSupplierParams struct {
+	SubjectID string
+	Supplier  string
+}
+
+func (q *Queries) RemoveForSupplier(ctx context.Context, arg RemoveForSupplierParams) error {
+	_, err := q.db.Exec(ctx, removeForSupplier, arg.SubjectID, arg.Supplier)
+	return err
+}
+
 const save = `-- name: Save :exec
-INSERT INTO public.ai_models(subject_id, provider, endpoint, model, sealed_key)
-VALUES ($1,$2,$3,$4,$5)
+INSERT INTO public.ai_models(subject_id, provider, endpoint, model, sealed_key, supplier_id)
+VALUES ($1,$2,$3,$4,$5,$6)
 ON CONFLICT(subject_id) DO UPDATE SET provider = excluded.provider,
 endpoint = excluded.endpoint, model = excluded.model, sealed_key = excluded.sealed_key,
-updated_at = clock_timestamp() WHERE ai_models.subject_id = $1
+supplier_id = excluded.supplier_id, updated_at = clock_timestamp() WHERE ai_models.subject_id = $1
 `
 
 type SaveParams struct {
-	SubjectID string
-	Provider  string
-	Endpoint  string
-	Model     string
-	SealedKey []byte
+	SubjectID  string
+	Provider   string
+	Endpoint   string
+	Model      string
+	SealedKey  []byte
+	SupplierID *string
 }
 
 func (q *Queries) Save(ctx context.Context, arg SaveParams) error {
@@ -183,6 +243,7 @@ func (q *Queries) Save(ctx context.Context, arg SaveParams) error {
 		arg.Endpoint,
 		arg.Model,
 		arg.SealedKey,
+		arg.SupplierID,
 	)
 	return err
 }

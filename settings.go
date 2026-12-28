@@ -34,11 +34,18 @@ func (s *Service) read(ctx context.Context, id string) (*Record, error) {
 
 // Settings returns a zero value for missing or prohibited records.
 func (s *Service) Settings(ctx context.Context, id string) (Settings, error) {
+	settings, _, err := s.SettingsWithSupplier(ctx, id)
+	return settings, err
+}
+
+// SettingsWithSupplier reads settings and the saved key supplier together.
+// The supplier is empty for unknown, absent or disabled settings.
+func (s *Service) SettingsWithSupplier(ctx context.Context, id string) (Settings, string, error) {
 	r, err := s.read(ctx, id)
 	if r == nil {
-		return Settings{}, err
+		return Settings{}, "", err
 	}
-	return Settings{r.model, r.sealed.get != nil}, nil
+	return Settings{r.model, r.sealed.get != nil}, r.supplier, nil
 }
 
 func safeStore(ctx context.Context, err error) error {
@@ -97,8 +104,23 @@ func (s *Service) selectDraft(ctx context.Context, id string, c Credentials) (Ch
 	return Choice{c.Model, Own}, key, nil
 }
 
-// Save accepts an omitted key only for an unchanged destination.
+// Save retains an omitted key and its supplier only for an unchanged
+// destination. A replacement key has unknown attribution.
 func (s *Service) Save(ctx context.Context, id string, c Credentials) error {
+	return s.save(ctx, id, "", c)
+}
+
+// SaveWithSupplier attributes a new key to the authenticated supplier.
+// Authorize the subject and supplier before calling. Omission retains both
+// the key and its original supplier, even when another person edits.
+func (s *Service) SaveWithSupplier(ctx context.Context, id, supplier string, c Credentials) error {
+	if !validText(supplier) {
+		return ErrInvalid
+	}
+	return s.save(ctx, id, supplier, c)
+}
+
+func (s *Service) save(ctx context.Context, id, supplier string, c Credentials) error {
 	if err := s.validateOwn(id, c); err != nil {
 		return err
 	}
@@ -108,13 +130,13 @@ func (s *Service) Save(ctx context.Context, id string, c Credentials) error {
 			if _, err := s.retainedKey(id, m, old); err != nil {
 				return nil, err
 			}
-			return &Record{m, old.sealed}, nil
+			return &Record{m, old.sealed, old.supplier}, nil
 		}
 		a, err := s.aead()
 		if err != nil {
 			return nil, ErrKey
 		}
-		return &Record{m, NewSecret(string(a.Seal(nil, nil, []byte(c.Key.value()), binding(id, m))))}, nil //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires a nil nonce argument.
+		return &Record{m, NewSecret(string(a.Seal(nil, nil, []byte(c.Key.value()), binding(id, m)))), supplier}, nil //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires a nil nonce argument.
 	}))
 }
 

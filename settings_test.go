@@ -88,7 +88,7 @@ func TestScope(t *testing.T) {
 		}
 	}
 	must(t, store.Edit(ctx, "a", func(*Record) (*Record, error) {
-		return &Record{Model{Claude, "https://example.org", "two"}, NewSecret("sealed")}, nil
+		return &Record{Model{Claude, "https://example.org", "two"}, NewSecret("sealed"), ""}, nil
 	}))
 	checkScope()
 	err = store.Edit(ctx, "b", func(r *Record) (*Record, error) {
@@ -270,5 +270,79 @@ func TestOperatorSettings(t *testing.T) {
 	}
 	if _, err := New(Config{OperatorReasoningEffort: "low"}, nil, Secret{}); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
+	}
+}
+
+// opaqueStore keeps immutable records without inspecting their fields.
+type opaqueStore struct {
+	mu      sync.Mutex
+	records map[string]*Record
+}
+
+func (o *opaqueStore) Read(_ context.Context, id string) (*Record, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.records[id], nil
+}
+
+func (o *opaqueStore) Edit(_ context.Context, id string, edit func(*Record) (*Record, error)) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	next, err := edit(o.records[id])
+	if err == nil {
+		o.records[id] = next
+	}
+	return err
+}
+
+func checkSaved(t *testing.T, s *Service, id, supplier string, c Credentials) {
+	t.Helper()
+	ctx := t.Context()
+	settings, got, err := s.SettingsWithSupplier(ctx, id)
+	must(t, err)
+	if got != supplier || settings != (Settings{c.Model, true}) {
+		t.Fatal("wrong settings or supplier")
+	}
+	choice, key, err := s.selectModel(ctx, id)
+	must(t, err)
+	if choice != (Choice{c.Model, Own}) || key.value() != c.Key.value() {
+		t.Fatal("wrong selected credential")
+	}
+}
+
+func TestSupplierSettings(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := emptyDatabase(t)
+	must(t, Migrate(ctx, p))
+	for name, store := range map[string]Store{"postgres": Postgres{runtimePool(t, p, 1)}, "opaque": &opaqueStore{records: make(map[string]*Record)}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s, err := New(Config{AllowOwn: true}, store, NewSecret(strings.Repeat("x", 32)))
+			must(t, err)
+			c := *capabilityOperator()
+			must(t, s.SaveWithSupplier(ctx, "space", "alice", c))
+			checkSaved(t, s, "space", "alice", c)
+			c.Model.Name = "edited"
+			must(t, s.SaveWithSupplier(ctx, "space", "bob", Credentials{Model: c.Model}))
+			checkSaved(t, s, "space", "alice", c)
+			c.Key = NewSecret("replacement")
+			for _, bad := range []string{"", " ", " b", "b\t", "b\x00"} {
+				if !errors.Is(s.SaveWithSupplier(ctx, "space", bad, c), ErrInvalid) {
+					t.Fatal("accepted invalid supplier")
+				}
+			}
+			must(t, s.SaveWithSupplier(ctx, "space", "bob", c))
+			must(t, s.Save(ctx, "space", Credentials{Model: c.Model}))
+			checkSaved(t, s, "space", "bob", c)
+			r, err := store.Read(ctx, "space")
+			must(t, err)
+			if r.SupplierID() != "bob" {
+				t.Fatal("wrong supplier accessor")
+			}
+			c.Key = NewSecret("legacy")
+			must(t, s.Save(ctx, "space", c))
+			checkSaved(t, s, "space", "", c)
+		})
 	}
 }

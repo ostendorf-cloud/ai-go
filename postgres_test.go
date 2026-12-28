@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -259,5 +261,113 @@ func TestSupplierMigration(t *testing.T) {
 		if populated {
 			check(`SELECT count(*)=3 AND count(supplier_id)=1 AND bool_or(subject_id='a' AND supplier_id='a') FROM ai_models`)
 		}
+	}
+}
+
+func TestSupplierCommitFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := emptyDatabase(t)
+	must(t, Migrate(ctx, p))
+	s, err := New(Config{AllowOwn: true}, Postgres{runtimePool(t, p, 1)}, NewSecret(strings.Repeat("x", 32)))
+	must(t, err)
+	c := *capabilityOperator()
+	must(t, s.SaveWithSupplier(ctx, "a", "alice", c))
+	_, err = p.Exec(ctx, `CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'fixture'; END $$;
+ CREATE CONSTRAINT TRIGGER fail_commit AFTER UPDATE ON ai_models
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()`)
+	must(t, err)
+	if err = s.SaveWithSupplier(ctx, "a", "bob", Credentials{c.Model, NewSecret("new")}); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+	checkSaved(t, s, "a", "alice", c)
+}
+
+func TestSupplierCleanup(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	p := emptyDatabase(t)
+	must(t, Migrate(ctx, p))
+	db := Postgres{runtimePool(t, p, 1)}
+	pool := rolePool(t, p, 1, "BYPASSRLS; GRANT DELETE, SELECT(supplier_id) ON ai_models TO %ROLE%")
+	cleanup := PostgresCleanup{pool}
+	for _, query := range []string{"SELECT sealed_key FROM ai_models", "DELETE FROM ai_reservations", "UPDATE ai_subject_totals SET tokens=0"} {
+		_, err := pool.Exec(ctx, query)
+		sqlError(t, err, "42501")
+	}
+	s, err := New(Config{AllowOwn: true}, db, NewSecret(strings.Repeat("x", 32)))
+	must(t, err)
+	c := *capabilityOperator()
+	for _, id := range []string{"a", "b", "c", "d"} {
+		must(t, s.SaveWithSupplier(ctx, id, "alice", c))
+	}
+	must(t, s.Save(ctx, "legacy", c))
+	must(t, s.SaveWithSupplier(ctx, "d", "bob", c))
+	must(t, s.SaveWithSupplier(ctx, "other", "bob", c))
+	_, err = db.Reserve(ctx, "a", Own, 17, Limits{})
+	must(t, err)
+	for _, err := range []error{db.RemoveForSupplier(ctx, " ", "alice"), db.RemoveForSupplier(ctx, "a", " alice"), cleanup.RemoveAllForSupplier(ctx, "")} {
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []PostgresCleanup{{}, {db.Pool}} {
+		if !errors.Is(bad.RemoveAllForSupplier(ctx, "alice"), ErrStorage) {
+			t.Fatal("accepted missing or filtered pool")
+		}
+	}
+	for range 2 {
+		must(t, db.RemoveForSupplier(ctx, "d", "alice"))
+		must(t, db.RemoveForSupplier(ctx, "a", "alice"))
+	}
+	if r, err := db.Read(ctx, "a"); err != nil || r != nil {
+		t.Fatal("scoped deletion failed")
+	}
+	checkSaved(t, s, "b", "alice", c)
+	checkSaved(t, s, "c", "alice", c)
+	var pid int
+	must(t, pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+	finished := make(chan error, 1)
+	// Hold the same record as an omitted-key edit until cleanup waits for it.
+	must(t, db.Edit(ctx, "b", func(old *Record) (*Record, error) {
+		go func() { finished <- cleanup.RemoveAllForSupplier(ctx, "alice") }()
+		for {
+			select {
+			case err := <-finished:
+				if err != nil {
+					return nil, err
+				}
+				return nil, errors.New("cleanup passed edit lock")
+			default:
+			}
+			var waiting bool
+			if err := p.QueryRow(ctx, "SELECT cardinality(pg_blocking_pids($1))>0", pid).Scan(&waiting); err != nil {
+				return nil, err
+			}
+			if waiting {
+				return old, nil
+			}
+		}
+	}))
+	must(t, <-finished)
+	for _, id := range []string{"a", "b", "c"} {
+		if r, err := db.Read(ctx, id); err != nil || r != nil {
+			t.Fatal("account deletion failed")
+		}
+	}
+	must(t, cleanup.RemoveAllForSupplier(ctx, "alice"))
+	checkSaved(t, s, "legacy", "", c)
+	checkSaved(t, s, "d", "bob", c)
+	checkSaved(t, s, "other", "bob", c)
+	var ok bool
+	must(t, p.QueryRow(ctx, "SELECT (SELECT count(*)=1 FROM ai_reservations) AND (SELECT tokens=17 FROM ai_subject_totals)").Scan(&ok))
+	if !ok {
+		t.Fatal("changed budget")
+	}
+	must(t, db.Pool.QueryRow(ctx, "SELECT current_setting('row_security')='on' AND NOT EXISTS(SELECT FROM ai_models)").Scan(&ok))
+	if !ok {
+		t.Fatal("leaked scope")
 	}
 }
