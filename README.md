@@ -1,12 +1,21 @@
-# ![ai-go](.github/assets/wordmark.svg#gh-light-mode-only)![ai-go](.github/assets/wordmark-dark.svg#gh-dark-mode-only)
+<div align="center">
 
-Model selection and structured answers for Go applications
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/wordmark-dark.svg">
+    <img src=".github/assets/wordmark.svg" alt="ai-go" height="48">
+  </picture>
+</h1>
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE)
-[![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/ai-go/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/ai-go/actions/workflows/check.yaml)
-[![Scorecard](https://img.shields.io/ossf-scorecard/github.com/ostendorf-cloud/ai-go?label=scorecard&style=flat-square&labelColor=24292f&color=00656e)](https://scorecard.dev/viewer/?uri=github.com/ostendorf-cloud/ai-go)
+**Select a model for each subject and request text or structured answers from Go.**
 
-**[📚 Design](docs/design.md)** · **[🤝 Contributing](CONTRIBUTING.md)** · **[🔒 Security](SECURITY.md)**
+[![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE) [![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/ai-go/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/ai-go/actions/workflows/check.yaml) [![Scorecard](https://img.shields.io/ossf-scorecard/github.com/ostendorf-cloud/ai-go?label=scorecard&style=flat-square&labelColor=24292f&color=00656e)](https://scorecard.dev/viewer/?uri=github.com/ostendorf-cloud/ai-go)
+
+**[📚 Documentation](docs/design.md)** · **[🤝 Contributing](CONTRIBUTING.md)** · **[🔒 Security](SECURITY.md)**
+
+</div>
+
+<!-- markdownlint-configure-file { "MD033": { "allowed_elements": ["div", "h1", "picture", "source", "img"] }, "MD041": { "allow_preamble": true } } -->
 
 ---
 
