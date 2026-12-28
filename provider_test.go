@@ -30,6 +30,7 @@ func TestProviders(t *testing.T) {
 			t.Run(string(p)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				var calls atomic.Int32
+				var size atomic.Int64
 				r := sample()
 				r.Messages = append([]Message{{Role: "system", Content: "instructions"}}, r.Messages...)
 				if tc.name == "schema" || tc.name == "mismatch" {
@@ -37,6 +38,7 @@ func TestProviders(t *testing.T) {
 				}
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					calls.Add(1)
+					size.Store(req.ContentLength)
 					var body struct {
 						Model, System string
 						Messages      []Message
@@ -97,11 +99,16 @@ func TestProviders(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 				op := Credentials{Model{p, srv.URL + "/custom/v1/", "demo"}, NewSecret("sentinel-key")}
-				s, err := New(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{})
+				l := &ledger{}
+				limit := int64(5000)
+				s, err := NewWithAdmission(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: l, InstallationLimit: &limit})
 				must(t, err)
 				result, err := s.Complete(t.Context(), "a", r)
 				if !errors.Is(err, tc.want) || calls.Load() != 1 || strings.Contains(fmt.Sprint(err, result), "sentinel") {
 					t.Fatalf("unexpected result class %v", err)
+				}
+				if l.estimate != size.Load()+int64(r.MaxTokens) || (l.settlements == 1) != result.Usage.complete() {
+					t.Fatal("incorrect accounting", l)
 				}
 				if err != nil && result.Answer != "" {
 					t.Fatal("unusable answer exposed")

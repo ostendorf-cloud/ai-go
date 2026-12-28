@@ -81,6 +81,7 @@ type Service struct {
 	store           Store
 	key             Secret
 	executor        Executor
+	admission       Admission
 }
 
 // New copies operator settings. Own models require a store and a 32 byte key.

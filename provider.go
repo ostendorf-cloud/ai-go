@@ -245,13 +245,38 @@ func (s *Schema) matches(answer string) bool {
 // the subject, validates and executes tools, and decides whether to continue.
 // On error Complete clears text and calls but retains reported usage.
 func (s *Service) Complete(ctx context.Context, id string, r Request) (Result, error) {
+	result, _, err := s.CompleteWithReservation(ctx, id, r)
+	return result, err
+}
+
+// CompleteWithReservation returns the reservation ID even on execution or
+// settlement failure. An empty ID means no reservation was made.
+func (s *Service) CompleteWithReservation(ctx context.Context, id string, r Request) (Result, string, error) {
 	if !r.valid() {
-		return Result{}, ErrInvalid
+		return Result{}, "", ErrInvalid
 	}
 	c, key, err := s.selectModel(ctx, id)
 	if err != nil {
-		return Result{}, err
+		return Result{}, "", err
 	}
+	receipt, err := s.admission.reserve(ctx, id, c, r)
+	if err != nil {
+		return Result{}, "", err
+	}
+	result, err := s.execute(ctx, c, key, r)
+	if receipt != "" && result.Usage.complete() {
+		if e := s.admission.Store.Settle(ctx, id, receipt, result.Usage); e != nil {
+			err = errors.Join(err, ErrAccounting)
+			if errors.Is(e, ErrSettlementConflict) {
+				err = errors.Join(err, ErrSettlementConflict)
+			}
+		}
+	}
+	return result, receipt, err
+}
+
+func (s *Service) execute(ctx context.Context, c Choice, key Secret, r Request) (Result, error) {
+	var err error
 	var result Result
 	if s.executor != nil {
 		result, err = s.executor.Execute(ctx, c, r)
