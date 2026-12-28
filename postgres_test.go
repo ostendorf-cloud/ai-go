@@ -70,7 +70,7 @@ func TestMigrationUpgrade(t *testing.T) {
 	must(t, Migrate(ctx, p))
 	var ok bool
 	must(t, p.QueryRow(ctx, `SELECT
-(SELECT model='one' FROM ai_models WHERE subject_id='a') AND
+(SELECT model='one' AND supplier_id IS NULL FROM ai_models WHERE subject_id='a') AND
 (SELECT count(*)=2 AND bool_and(relrowsecurity AND relforcerowsecurity)
  FROM pg_class WHERE oid IN ('ai_subject_totals'::regclass,'ai_reservations'::regclass)) AND
 (SELECT count(*)=2 AND bool_and(qual IS NOT NULL AND with_check IS NOT NULL)
@@ -89,7 +89,7 @@ func TestMigration(t *testing.T) {
 	snapshot := func() string {
 		var s string
 		must(t, p.QueryRow(ctx, `SELECT jsonb_build_array(
-(SELECT jsonb_agg(c ORDER BY ordinal_position) FROM information_schema.columns c WHERE table_schema='public' AND table_name='ai_models'),
+(SELECT jsonb_agg(to_jsonb(c) - 'ordinal_position' - 'dtd_identifier' ORDER BY ordinal_position) FROM information_schema.columns c WHERE table_schema='public' AND table_name='ai_models'),
 (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE tablename='ai_models'),
 (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid='public.ai_models'::regclass),
 (SELECT jsonb_agg(p) FROM pg_policies p WHERE tablename='ai_models'),
@@ -98,13 +98,14 @@ func TestMigration(t *testing.T) {
 	}
 	for _, populated := range []bool{false, true} {
 		if populated {
-			_, err := p.Exec(ctx, `INSERT INTO ai_models(subject_id,provider,endpoint,model,sealed_key) VALUES('a','openai','https://example.org','one','x')`)
+			_, err := p.Exec(ctx, `INSERT INTO ai_models(subject_id,provider,endpoint,model,sealed_key) VALUES('a','openai','https://example.org','one','x'); UPDATE ai_models SET supplier_id='alice'`)
 			must(t, err)
 		}
 		testBudgetMigration(t, p, populated)
 		before := snapshot()
-		must(t, Down(ctx, p))
-		must(t, Down(ctx, p))
+		for range 4 {
+			must(t, Down(ctx, p))
+		}
 		must(t, Migrate(ctx, p))
 		if snapshot() != before {
 			t.Fatal("schema or contents changed")
@@ -117,13 +118,15 @@ AND (SELECT uuid_extract_version(id)=7 FROM ai_models) FROM pg_class WHERE oid='
 	if !ok {
 		t.Fatal("missing policy, force or uuidv7")
 	}
-	for _, stmt := range []string{"UPDATE ai_models SET provider='unknown'", "UPDATE ai_models SET subject_id=' '", "UPDATE ai_models SET model=''", "UPDATE ai_models SET endpoint=''", "UPDATE ai_models SET sealed_key=''"} {
+	for _, stmt := range []string{"UPDATE ai_models SET supplier_id=' '", "UPDATE ai_models SET supplier_id=' a'", "UPDATE ai_models SET provider='unknown'", "UPDATE ai_models SET subject_id=' '", "UPDATE ai_models SET model=''", "UPDATE ai_models SET endpoint=''", "UPDATE ai_models SET sealed_key=''"} {
 		_, err := p.Exec(ctx, stmt)
 		sqlError(t, err, "23514")
 	}
 	_, err := p.Exec(ctx, "CREATE SCHEMA ai_rollback")
 	must(t, err)
-	must(t, Down(ctx, p))
+	for range 3 {
+		must(t, Down(ctx, p))
+	}
 	if Down(ctx, p) == nil {
 		t.Fatal("accepted collision")
 	}
@@ -180,6 +183,9 @@ SELECT jsonb_build_array(
 		return s
 	}
 	before := snapshot()
+	for range 2 {
+		must(t, Down(ctx, p))
+	}
 	_, err := p.Exec(ctx, "CREATE SCHEMA ai_budget_rollback")
 	must(t, err)
 	if Down(ctx, p) == nil {
@@ -202,5 +208,56 @@ SELECT jsonb_build_array(
 	must(t, Migrate(ctx, p))
 	if snapshot() != before {
 		t.Fatal("budget schema or contents changed")
+	}
+}
+
+func TestSupplierMigration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	admin := emptyDatabase(t)
+	owner := rolePool(t, admin, 2, "NOSUPERUSER NOBYPASSRLS; GRANT CREATE ON DATABASE "+admin.Config().ConnConfig.Database+" TO %ROLE%; GRANT CREATE ON SCHEMA public TO %ROLE%")
+	must(t, Migrate(ctx, owner))
+	runtime := runtimePool(t, admin, 1)
+	exec := func(query string) { t.Helper(); _, err := admin.Exec(ctx, query); must(t, err) }
+	check := func(query string) {
+		t.Helper()
+		var ok bool
+		must(t, admin.QueryRow(ctx, query).Scan(&ok))
+		if !ok {
+			t.Fatal(query)
+		}
+	}
+	for _, populated := range []bool{false, true} {
+		if populated {
+			exec(`INSERT INTO ai_models(subject_id,provider,endpoint,model,sealed_key,supplier_id)
+ SELECT s,'openai','https://example.org','one','x',nullif(s,'legacy') FROM unnest(ARRAY['a','b','legacy']) s`)
+		}
+		must(t, Down(ctx, owner))
+		check("SELECT to_regclass('ai_models_supplier_idx') IS NULL")
+		must(t, Migrate(ctx, owner))
+		check(`SELECT indisvalid AND pg_get_expr(indpred,indrelid)='(supplier_id IS NOT NULL)' FROM pg_index WHERE indexrelid='ai_models_supplier_idx'::regclass`)
+		must(t, Down(ctx, owner))
+		exec("CREATE SCHEMA ai_supplier_rollback")
+		if Down(ctx, owner) == nil {
+			t.Fatal("accepted schema collision")
+		}
+		exec("DROP SCHEMA ai_supplier_rollback")
+		must(t, Down(ctx, owner))
+		_, err := runtime.Exec(ctx, "SELECT supplier_id FROM ai_supplier_rollback.suppliers")
+		sqlError(t, err, "42501")
+		if populated {
+			check(`SELECT count(*)=2 AND bool_and(s.created_at=m.created_at AND s.updated_at=m.updated_at AND s.key_hash=sha256(m.sealed_key)) FROM ai_supplier_rollback.suppliers s JOIN ai_models m USING(id)`)
+			exec("UPDATE ai_models SET sealed_key='y' WHERE subject_id='b'")
+		}
+		exec("COMMENT ON TABLE ai_supplier_rollback.suppliers IS NULL")
+		if Migrate(ctx, owner) == nil {
+			t.Fatal("accepted missing marker")
+		}
+		exec("COMMENT ON TABLE ai_supplier_rollback.suppliers IS 'ai-go suppliers v1'")
+		must(t, Migrate(ctx, owner))
+		check(`SELECT relforcerowsecurity AND relrowsecurity AND to_regnamespace('ai_supplier_rollback') IS NULL FROM pg_class WHERE oid='ai_models'::regclass`)
+		if populated {
+			check(`SELECT count(*)=3 AND count(supplier_id)=1 AND bool_or(subject_id='a' AND supplier_id='a') FROM ai_models`)
+		}
 	}
 }

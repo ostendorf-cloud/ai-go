@@ -17,9 +17,14 @@ import (
 
 func runtimePool(t *testing.T, owner *pgxpool.Pool, connections int32) *pgxpool.Pool {
 	t.Helper()
+	return rolePool(t, owner, connections, "NOBYPASSRLS; GRANT SELECT, INSERT, UPDATE, DELETE ON public.ai_models TO %ROLE%; GRANT SELECT, INSERT, UPDATE ON ai_operator_totals, ai_subject_totals, ai_reservations TO %ROLE%")
+}
+
+func rolePool(t *testing.T, owner *pgxpool.Pool, connections int32, grants string) *pgxpool.Pool {
+	t.Helper()
 	ctx := t.Context()
 	role := "client_" + uuid.New().String()[:8]
-	_, err := owner.Exec(ctx, "CREATE ROLE "+role+" NOBYPASSRLS; GRANT SELECT, INSERT, UPDATE, DELETE ON public.ai_models TO "+role+"; GRANT SELECT, INSERT, UPDATE ON ai_operator_totals, ai_subject_totals, ai_reservations TO "+role)
+	_, err := owner.Exec(ctx, "CREATE ROLE "+role+" "+strings.ReplaceAll(grants, "%ROLE%", role))
 	must(t, err)
 	t.Cleanup(func() {
 		_, err := owner.Exec(context.Background(), "DROP OWNED BY "+role+"; DROP ROLE "+role)
@@ -100,8 +105,9 @@ func TestScope(t *testing.T) {
 		_, err := client.Exec(ctx, q)
 		sqlError(t, err, "42501")
 	}
-	must(t, Down(ctx, p))
-	must(t, Down(ctx, p))
+	for range 4 {
+		must(t, Down(ctx, p))
+	}
 	_, err = client.Exec(ctx, "SELECT subject_id FROM ai_rollback.ai_models")
 	sqlError(t, err, "42501")
 	must(t, Migrate(ctx, p))
@@ -227,8 +233,9 @@ func TestSettings(t *testing.T) {
 	if c.Model.Endpoint != "https://m"+k.value()+".example" {
 		t.Fatal("mixed edits")
 	}
-	must(t, Down(ctx, p))
-	must(t, Down(ctx, p))
+	for range 4 {
+		must(t, Down(ctx, p))
+	}
 	if _, err = s.Complete(ctx, "a", sample()); !errors.Is(err, ErrStorage) || len(f.Calls) != 3 {
 		t.Fatal(err)
 	}

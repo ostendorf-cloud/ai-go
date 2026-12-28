@@ -13,14 +13,15 @@ import (
 
 // ai-go models v1
 type AiModel struct {
-	ID        uuid.UUID
-	SubjectID string
-	Provider  string
-	Endpoint  string
-	Model     string
-	SealedKey []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID         uuid.UUID
+	SubjectID  string
+	Provider   string
+	Endpoint   string
+	Model      string
+	SealedKey  []byte
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	SupplierID *string
 }
 
 // ai-go ai_operator_totals v1
