@@ -5,6 +5,7 @@ package ai_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/ostendorf-cloud/ai-go"
@@ -88,4 +89,48 @@ func ExampleService_Complete_tools() {
 	}
 	fmt.Println(final.Answer)
 	// Output: Three pens remain.
+}
+
+// offlineBudget stands in for a durable store in this example.
+type offlineBudget struct{ pending bool }
+
+func (b *offlineBudget) Reserve(_ context.Context, subject string, source ai.Source, estimate int64, limits ai.Limits) (string, error) {
+	if subject != "demo" || source != ai.Operator || limits.Subject == nil || estimate > *limits.Subject || b.pending {
+		return "", ai.ErrOperatorLimit
+	}
+	b.pending = true
+	return "example", nil
+}
+
+func (b *offlineBudget) Settle(_ context.Context, subject, id string, u ai.Usage) error {
+	if subject != "demo" || id != "example" || u.Input == nil || u.Output == nil {
+		return ai.ErrAccounting
+	}
+	b.pending = false
+	return nil
+}
+
+func ExampleService_CompleteWithReservation() {
+	store := &offlineBudget{}
+	limit := int64(1000)
+	script := &ai.Script{Steps: []ai.Step{{Err: ai.ErrTransport}}}
+	service, err := ai.NewWithAdmission(ai.Config{
+		Operator: &ai.Credentials{Model: ai.Model{Provider: ai.OpenAI, Endpoint: "https://model.example/v1", Name: "demo"}, Key: ai.NewSecret("offline")},
+		Executor: script,
+	}, nil, ai.Secret{}, ai.Admission{OperatorSubjects: []string{"demo"}, OperatorLimit: &limit, Store: store})
+	if err != nil {
+		panic(err)
+	}
+	_, id, err := service.CompleteWithReservation(context.Background(), "demo", ai.Request{
+		Messages: []ai.Message{{Role: "user", Content: "Name a color."}}, MaxTokens: 10,
+	})
+	if id != "" && errors.Is(err, ai.ErrTransport) {
+		// Later, after the provider confirms both counts, settle only the hold.
+		input, output := 12, 2
+		if err := store.Settle(context.Background(), "demo", id, ai.Usage{Input: &input, Output: &output}); err != nil {
+			panic(err)
+		}
+	}
+	fmt.Println(len(script.Calls), store.pending)
+	// Output: 1 false
 }

@@ -21,11 +21,11 @@
 
 ## ✨ What it is
 
-Import `github.com/ostendorf-cloud/ai-go` as `ai`. Use the same request for Claude and OpenAI compatible endpoints. A subject can use its own model when the operator permits it. The library stores credentials in PostgreSQL with authenticated encryption. An operator alone needs no database.
+Import `github.com/ostendorf-cloud/ai-go` as `ai`. Use the same request for Claude and OpenAI compatible endpoints. A subject can use its own model when the operator permits it. The library stores credentials in PostgreSQL with authenticated encryption. Use `NewWithAdmission` to restrict the operator model to named subjects without a database. For daily token limits, supply a budget store such as `ai.Postgres`. Operator calls can share an installation limit and have a limit per subject. Own models have a separate limit per subject.
 
 ## 🚧 Status
 
-The public API may change before 1.0.0. Tool calls, budgets and capability probes are planned.
+The public API may change before 1.0.0. Tool calls and capability probes are planned.
 
 ## 🚀 Quick start
 
