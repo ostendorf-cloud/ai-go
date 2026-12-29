@@ -290,7 +290,7 @@ func (s *Service) complete(ctx context.Context, id string, r Request, draft *Cre
 	out.valid = err == nil
 	if out.receipt != "" && out.result.Usage.complete() {
 		if e := s.admission.Store.Settle(ctx, id, out.receipt, out.result.Usage); e != nil {
-			err = errors.Join(err, ErrAccounting)
+			err = errors.Join(err, accountingError(e))
 			if errors.Is(e, ErrSettlementConflict) {
 				err = errors.Join(err, ErrSettlementConflict)
 			}

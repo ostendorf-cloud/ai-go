@@ -105,6 +105,13 @@ func TestUnconfirmedReservation(t *testing.T) {
 	if !errors.Is(err, ErrAccounting) || err.Error() != ErrAccounting.Error() || id != "hold" || len(f.Calls) != 0 || l.settlements != 0 {
 		t.Fatalf("reservation %q, error %v, calls %d, settlements %d", id, err, len(f.Calls), l.settlements)
 	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		l.reserveErr = fmt.Errorf("private: %w", cause)
+		_, receipt, e := s.CompleteWithReservation(t.Context(), "a", sample())
+		if receipt != "hold" || !errors.Is(e, ErrAccounting) || !errors.Is(e, cause) || strings.Contains(e.Error(), "private") || len(f.Calls) != 0 {
+			t.Fatal(receipt, e)
+		}
+	}
 	zero := 0
 	must(t, l.Settle(t.Context(), "a", id, Usage{&zero, &zero}))
 	if l.settlements != 1 || len(f.Calls) != 0 {
@@ -129,7 +136,7 @@ func TestSettlement(t *testing.T) {
 		{"provider", Usage{&zero, &zero}, ErrProvider, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := &ledger{settleErr: errors.New("private")}
+			l := &ledger{settleErr: fmt.Errorf("private: %w", context.DeadlineExceeded)}
 			f := &Script{Steps: []Step{{Result{Answer: "ok", Finish: Finished, Usage: tc.usage}, tc.failure}}}
 			c := Config{Operator: &Credentials{Model{OpenAI, "https://example.org/v1", "test"}, NewSecret("fixture")}, Executor: f}
 			s, err := NewWithAdmission(c, nil, Secret{}, Admission{OperatorLimit: &n, Store: l})
@@ -137,6 +144,9 @@ func TestSettlement(t *testing.T) {
 			result, id, err := s.CompleteWithReservation(t.Context(), "a", sample())
 			if id != "hold" || l.settlements != tc.attempts || errors.Is(err, ErrAccounting) != (tc.attempts == 1) || tc.failure != nil && !errors.Is(err, tc.failure) || tc.failure == nil && result.Answer != "ok" || result.Usage != tc.usage {
 				t.Fatal(id, err)
+			}
+			if tc.attempts == 1 && (!errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "private")) {
+				t.Fatal(err)
 			}
 			l.settleErr = nil
 			must(t, l.Settle(t.Context(), "a", id, Usage{&zero, &zero}))
