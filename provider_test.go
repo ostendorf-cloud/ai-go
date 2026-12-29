@@ -861,3 +861,34 @@ func TestConnectionDeadlines(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		p      Provider
+		fields string
+		want   int
+	}{
+		{Claude, `"input_tokens":5`, 5},
+		{Claude, `"input_tokens":5,"cache_creation_input_tokens":13`, 18},
+		{Claude, `"input_tokens":5,"cache_read_input_tokens":29`, 34},
+		{Claude, `"cache_read_input_tokens":29`, -1},
+		{Claude, `"input_tokens":-1,"cache_read_input_tokens":29`, -1},
+		{Claude, `"input_tokens":5,"cache_creation_input_tokens":"13"`, -1},
+		{Claude, `"input_tokens":5,"cache_read_input_tokens":-1`, -1},
+		{Claude, `"input_tokens":1,"cache_creation_input_tokens":1,"cache_read_input_tokens":9223372036854775806`, -1},
+		{OpenAI, `"prompt_tokens":5,"cache_read_input_tokens":29`, 5},
+	} {
+		r, err := decode(tc.p, []byte(`{"usage":{`+tc.fields+`,"output_tokens":2,"completion_tokens":2}}`))
+		if !errors.Is(err, ErrAnswer) || r.Usage.Output == nil || *r.Usage.Output != 2 {
+			t.Fatal(tc.fields, err)
+		}
+		got := -1
+		if r.Usage.Input != nil {
+			got = *r.Usage.Input
+		}
+		if got != tc.want {
+			t.Errorf("%s: input %d, want %d", tc.fields, got, tc.want)
+		}
+	}
+}

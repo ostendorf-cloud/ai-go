@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -263,10 +264,30 @@ func count(raw json.RawMessage) *int {
 	return value
 }
 
+func claudeInput(base json.RawMessage, cached ...json.RawMessage) *int {
+	total := count(base)
+	if total == nil {
+		return nil
+	}
+	for _, raw := range cached {
+		if raw == nil {
+			continue
+		}
+		n := count(raw)
+		if n == nil || *n > math.MaxInt-*total {
+			return nil
+		}
+		*total += *n
+	}
+	return total
+}
+
 func decode(p Provider, b []byte) (Result, error) {
 	var envelope struct {
 		Usage struct {
 			Input      json.RawMessage `json:"input_tokens"`
+			Creation   json.RawMessage `json:"cache_creation_input_tokens"`
+			Read       json.RawMessage `json:"cache_read_input_tokens"`
 			Output     json.RawMessage `json:"output_tokens"`
 			Prompt     json.RawMessage `json:"prompt_tokens"`
 			Completion json.RawMessage `json:"completion_tokens"`
@@ -277,7 +298,7 @@ func decode(p Provider, b []byte) (Result, error) {
 	}
 	u := envelope.Usage
 	if p == Claude {
-		r := Result{Usage: Usage{count(u.Input), count(u.Output)}}
+		r := Result{Usage: Usage{claudeInput(u.Input, u.Creation, u.Read), count(u.Output)}}
 		var a struct {
 			Stop    string `json:"stop_reason"`
 			Content json.RawMessage
