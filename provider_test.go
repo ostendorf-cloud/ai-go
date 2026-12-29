@@ -191,9 +191,27 @@ func TestSchema(t *testing.T) {
 		}
 	}
 	r := sample()
-	r.Schema = &Schema{"test", map[string]string{"v": "array"}}
-	if r.valid() {
-		t.Fatal("unsupported schema")
+	f := &Script{Steps: []Step{
+		{Result: Result{Answer: "{}", Finish: Finished}},
+		{Result: Result{Answer: `{"extra":1}`, Finish: Finished}},
+	}}
+	op := Credentials{Model{OpenAI, "https://operator.example/v1", "test"}, NewSecret("fixture")}
+	service, err := New(Config{Operator: &op, Executor: f}, nil, Secret{})
+	must(t, err)
+	for _, invalid := range []Schema{{"test", map[string]string{"v": "array"}}, {"test", nil}, {"", map[string]string{}}} {
+		r.Schema = &invalid
+		if _, err := service.Complete(t.Context(), "a", r); !errors.Is(err, ErrInvalid) || len(f.Calls) != 0 {
+			t.Fatal(invalid, err)
+		}
+	}
+	r.Schema = &Schema{"empty", map[string]string{}}
+	result, err := service.Complete(t.Context(), "a", r)
+	if err != nil || result.Answer != "{}" {
+		t.Fatal(result, err)
+	}
+	result, err = service.Complete(t.Context(), "a", r)
+	if !errors.Is(err, ErrAnswer) || result.Answer != "" || len(f.Calls) != 2 {
+		t.Fatal(result, err)
 	}
 }
 

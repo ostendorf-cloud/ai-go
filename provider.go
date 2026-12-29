@@ -118,7 +118,7 @@ func (r Request) valid() bool {
 	if r.MaxTokens <= 0 || len(r.Messages) == 0 {
 		return false
 	}
-	if r.Schema != nil && (len(r.Schema.Fields) == 0 || !validDefinition(r.Schema.Name, r.Schema.Fields)) {
+	if r.Schema != nil && (r.Schema.Fields == nil || !validDefinition(r.Schema.Name, r.Schema.Fields)) {
 		return false
 	}
 	names := map[string]bool{}
