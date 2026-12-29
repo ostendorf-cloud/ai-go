@@ -426,12 +426,22 @@ func TestConcurrentMigrate(t *testing.T) {
 	must(t, gate.Commit(ctx))
 	must(t, <-firstDone)
 	must(t, <-secondDone)
+	snapshot := func() (string, uint32) {
+		t.Helper()
+		var complete bool
+		var versions string
+		var index uint32
+		must(t, owner.QueryRow(ctx, `SELECT count(*)=4 AND count(DISTINCT version_id)=4,
+ jsonb_agg(v ORDER BY id)::text, 'public.ai_models_supplier_idx'::regclass::oid
+ FROM ai_go_version v WHERE version_id>0 AND is_applied`).Scan(&complete, &versions, &index))
+		if !complete {
+			t.Fatalf("expected one complete migration chain, got %s", versions)
+		}
+		return versions, index
+	}
+	versions, index := snapshot()
 	must(t, Migrate(ctx, owner))
-	var ok bool
-	must(t, owner.QueryRow(ctx, `SELECT count(*)=4 AND count(DISTINCT version_id)=4
- AND to_regclass('public.ai_models_supplier_idx') IS NOT NULL
- FROM ai_go_version WHERE version_id>0 AND is_applied`).Scan(&ok))
-	if !ok {
-		t.Fatal("expected one complete migration chain")
+	if after, oid := snapshot(); after != versions || oid != index {
+		t.Fatal("repeat migration changed applied versions or supplier index")
 	}
 }
