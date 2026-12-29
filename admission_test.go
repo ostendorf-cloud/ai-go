@@ -5,12 +5,16 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
 type ledger struct {
+	settled               Usage
 	own                   bool
 	uncertain             bool
 	estimate              int64
@@ -35,6 +39,7 @@ func (l *ledger) Settle(_ context.Context, id, receipt string, u Usage) error {
 		return ErrInvalid
 	}
 	l.settlements++
+	l.settled = u
 	return l.settleErr
 }
 
@@ -100,6 +105,13 @@ func TestUnconfirmedReservation(t *testing.T) {
 	if !errors.Is(err, ErrAccounting) || err.Error() != ErrAccounting.Error() || id != "hold" || len(f.Calls) != 0 || l.settlements != 0 {
 		t.Fatalf("reservation %q, error %v, calls %d, settlements %d", id, err, len(f.Calls), l.settlements)
 	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		l.reserveErr = fmt.Errorf("private: %w", cause)
+		_, receipt, e := s.CompleteWithReservation(t.Context(), "a", sample())
+		if receipt != "hold" || !errors.Is(e, ErrAccounting) || !errors.Is(e, cause) || strings.Contains(e.Error(), "private") || len(f.Calls) != 0 {
+			t.Fatal(receipt, e)
+		}
+	}
 	zero := 0
 	must(t, l.Settle(t.Context(), "a", id, Usage{&zero, &zero}))
 	if l.settlements != 1 || len(f.Calls) != 0 {
@@ -124,7 +136,7 @@ func TestSettlement(t *testing.T) {
 		{"provider", Usage{&zero, &zero}, ErrProvider, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := &ledger{settleErr: errors.New("private")}
+			l := &ledger{settleErr: fmt.Errorf("private: %w", context.DeadlineExceeded)}
 			f := &Script{Steps: []Step{{Result{Answer: "ok", Finish: Finished, Usage: tc.usage}, tc.failure}}}
 			c := Config{Operator: &Credentials{Model{OpenAI, "https://example.org/v1", "test"}, NewSecret("fixture")}, Executor: f}
 			s, err := NewWithAdmission(c, nil, Secret{}, Admission{OperatorLimit: &n, Store: l})
@@ -132,6 +144,9 @@ func TestSettlement(t *testing.T) {
 			result, id, err := s.CompleteWithReservation(t.Context(), "a", sample())
 			if id != "hold" || l.settlements != tc.attempts || errors.Is(err, ErrAccounting) != (tc.attempts == 1) || tc.failure != nil && !errors.Is(err, tc.failure) || tc.failure == nil && result.Answer != "ok" || result.Usage != tc.usage {
 				t.Fatal(id, err)
+			}
+			if tc.attempts == 1 && (!errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "private")) {
+				t.Fatal(err)
 			}
 			l.settleErr = nil
 			must(t, l.Settle(t.Context(), "a", id, Usage{&zero, &zero}))
@@ -161,5 +176,40 @@ func TestDraftEstimate(t *testing.T) {
 	must(t, err)
 	if own.estimate != l.estimate || own.limits.Installation != nil || own.limits.Subject == nil || *own.limits.Subject != limit || own.settlements != 0 || d.ReservationID != "hold" || d.Usage.Input == nil || d.Usage.Output != nil || d.Status != Supported {
 		t.Fatal("draft budget or open hold changed", d)
+	}
+}
+
+func TestClaudeSettlement(t *testing.T) {
+	t.Parallel()
+	for _, read := range []string{"29", "null"} {
+		t.Run(read, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":5,"cache_creation_input_tokens":13,"cache_read_input_tokens":%s,"output_tokens":2}}`, read)
+			}))
+			t.Cleanup(srv.Close)
+			op := Credentials{Model{Claude, srv.URL + "/v1", "demo"}, NewSecret("fixture")}
+			l, n := &ledger{}, int64(10000)
+			s, err := NewWithAdmission(Config{Operator: &op, AllowLocalOperator: true}, nil, Secret{}, Admission{Store: l, OperatorLimit: &n})
+			must(t, err)
+			r, id, err := s.CompleteWithReservation(t.Context(), "a", sample())
+			must(t, err)
+			if id != "hold" || r.Usage.Output == nil || *r.Usage.Output != 2 {
+				t.Fatal("missing receipt or output")
+			}
+			if read == "null" {
+				if r.Usage.Input != nil || l.settlements != 0 {
+					t.Fatal("settled incomplete usage")
+				}
+				return
+			}
+			if l.settlements != 1 || !l.settled.complete() || !r.Usage.complete() {
+				t.Fatal("missing usage")
+			}
+			for _, u := range []Usage{r.Usage, l.settled} {
+				if *u.Input != 47 || *u.Output != 2 {
+					t.Fatalf("usage %d/%d", *u.Input, *u.Output)
+				}
+			}
+		})
 	}
 }

@@ -3,8 +3,10 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -22,11 +24,18 @@ func TestReservationOutcome(t *testing.T) {
 		want string
 	}{
 		{"lost reply", errors.New("private"), "hold"},
+		{"uncertain deadline", fmt.Errorf("private: %w", context.DeadlineExceeded), "hold"},
+		{"canceled rollback", errors.Join(pgx.ErrTxCommitRollback, context.Canceled), ""},
 		{"rollback", pgx.ErrTxCommitRollback, ""},
 		{"rejected commit", &pgconn.PgError{Severity: "ERROR"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, err := reservationOutcome("hold", tc.err)
+			for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+				if errors.Is(tc.err, cause) != errors.Is(err, cause) || strings.Contains(err.Error(), "private") {
+					t.Fatal(err)
+				}
+			}
 			if id != tc.want || !errors.Is(err, ErrAccounting) {
 				t.Fatal(id, err)
 			}
@@ -234,5 +243,32 @@ func TestOwnBudget(t *testing.T) {
 	}
 	if len(f.Calls) != 2 || f.Calls[0].Source != Own || f.Calls[1].Source != Own {
 		t.Fatal(f.Calls)
+	}
+}
+
+func TestReservationDeadline(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	owner := emptyDatabase(t)
+	must(t, Migrate(ctx, owner))
+	pool := runtimePool(t, owner, 1)
+	conn, err := pool.Acquire(ctx)
+	must(t, err)
+	defer conn.Release()
+	f := &Script{Steps: []Step{{Result: Result{Answer: "ok", Finish: Finished}}}}
+	op := Credentials{Model{OpenAI, "https://operator.example/v1", "test"}, NewSecret("fixture")}
+	n := int64(10000)
+	s, err := NewWithAdmission(Config{Operator: &op, Executor: f}, nil, Secret{}, Admission{Store: Postgres{Pool: pool}, OperatorLimit: &n})
+	must(t, err)
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	_, id, err := s.CompleteWithReservation(short, "a", sample())
+	if !errors.Is(err, ErrAccounting) || !errors.Is(err, context.DeadlineExceeded) || id != "" || len(f.Calls) != 0 {
+		t.Fatal(id, err, len(f.Calls))
+	}
+	conn.Release()
+	r, id, err := s.CompleteWithReservation(ctx, "a", sample())
+	if err != nil || id == "" || r.Answer != "ok" || len(f.Calls) != 1 {
+		t.Fatal(id, err, len(f.Calls))
 	}
 }

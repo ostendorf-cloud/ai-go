@@ -118,7 +118,7 @@ func (r Request) valid() bool {
 	if r.MaxTokens <= 0 || len(r.Messages) == 0 {
 		return false
 	}
-	if r.Schema != nil && (len(r.Schema.Fields) == 0 || !validDefinition(r.Schema.Name, r.Schema.Fields)) {
+	if r.Schema != nil && (r.Schema.Fields == nil || !validDefinition(r.Schema.Name, r.Schema.Fields)) {
 		return false
 	}
 	names := map[string]bool{}
@@ -290,7 +290,7 @@ func (s *Service) complete(ctx context.Context, id string, r Request, draft *Cre
 	out.valid = err == nil
 	if out.receipt != "" && out.result.Usage.complete() {
 		if e := s.admission.Store.Settle(ctx, id, out.receipt, out.result.Usage); e != nil {
-			err = errors.Join(err, ErrAccounting)
+			err = errors.Join(err, accountingError(e))
 			if errors.Is(e, ErrSettlementConflict) {
 				err = errors.Join(err, ErrSettlementConflict)
 			}

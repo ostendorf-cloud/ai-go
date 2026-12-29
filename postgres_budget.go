@@ -62,7 +62,7 @@ func reservationOutcome(receipt string, err error) (string, error) {
 	var rejection *pgconn.PgError
 	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) ||
 		errors.As(err, &rejection) && rejection.Severity == "ERROR" {
-		return "", ErrAccounting
+		return "", accountingError(err)
 	}
 	return receipt, budgetError(err)
 }

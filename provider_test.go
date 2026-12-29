@@ -191,9 +191,27 @@ func TestSchema(t *testing.T) {
 		}
 	}
 	r := sample()
-	r.Schema = &Schema{"test", map[string]string{"v": "array"}}
-	if r.valid() {
-		t.Fatal("unsupported schema")
+	f := &Script{Steps: []Step{
+		{Result: Result{Answer: "{}", Finish: Finished}},
+		{Result: Result{Answer: `{"extra":1}`, Finish: Finished}},
+	}}
+	op := Credentials{Model{OpenAI, "https://operator.example/v1", "test"}, NewSecret("fixture")}
+	service, err := New(Config{Operator: &op, Executor: f}, nil, Secret{})
+	must(t, err)
+	for _, invalid := range []Schema{{"test", map[string]string{"v": "array"}}, {"test", nil}, {"", map[string]string{}}} {
+		r.Schema = &invalid
+		if _, err := service.Complete(t.Context(), "a", r); !errors.Is(err, ErrInvalid) || len(f.Calls) != 0 {
+			t.Fatal(invalid, err)
+		}
+	}
+	r.Schema = &Schema{"empty", map[string]string{}}
+	result, err := service.Complete(t.Context(), "a", r)
+	if err != nil || result.Answer != "{}" {
+		t.Fatal(result, err)
+	}
+	result, err = service.Complete(t.Context(), "a", r)
+	if !errors.Is(err, ErrAnswer) || result.Answer != "" || len(f.Calls) != 2 {
+		t.Fatal(result, err)
 	}
 }
 
@@ -859,5 +877,36 @@ func TestConnectionDeadlines(t *testing.T) {
 				t.Fatal(reason, err)
 			}
 		})
+	}
+}
+
+func TestCachedInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		p      Provider
+		fields string
+		want   int
+	}{
+		{Claude, `"input_tokens":5`, 5},
+		{Claude, `"input_tokens":5,"cache_creation_input_tokens":13`, 18},
+		{Claude, `"input_tokens":5,"cache_read_input_tokens":29`, 34},
+		{Claude, `"cache_read_input_tokens":29`, -1},
+		{Claude, `"input_tokens":-1,"cache_read_input_tokens":29`, -1},
+		{Claude, `"input_tokens":5,"cache_creation_input_tokens":"13"`, -1},
+		{Claude, `"input_tokens":5,"cache_read_input_tokens":-1`, -1},
+		{Claude, `"input_tokens":1,"cache_creation_input_tokens":1,"cache_read_input_tokens":9223372036854775806`, -1},
+		{OpenAI, `"prompt_tokens":5,"cache_read_input_tokens":29`, 5},
+	} {
+		r, err := decode(tc.p, []byte(`{"usage":{`+tc.fields+`,"output_tokens":2,"completion_tokens":2}}`))
+		if !errors.Is(err, ErrAnswer) || r.Usage.Output == nil || *r.Usage.Output != 2 {
+			t.Fatal(tc.fields, err)
+		}
+		got := -1
+		if r.Usage.Input != nil {
+			got = *r.Usage.Input
+		}
+		if got != tc.want {
+			t.Errorf("%s: input %d, want %d", tc.fields, got, tc.want)
+		}
 	}
 }

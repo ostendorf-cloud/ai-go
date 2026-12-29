@@ -103,9 +103,20 @@ func budgetError(err error) error {
 			return target
 		}
 	}
-	return ErrAccounting
+	return accountingError(err)
 }
 
 func (u Usage) complete() bool {
 	return u.Input != nil && u.Output != nil && *u.Input >= 0 && *u.Output >= 0
+}
+
+// Preserve context sentinels without exposing store details.
+func accountingError(err error) error {
+	result := ErrAccounting
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			result = errors.Join(result, cause)
+		}
+	}
+	return result
 }
