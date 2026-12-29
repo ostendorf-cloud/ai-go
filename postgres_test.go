@@ -371,3 +371,67 @@ func TestSupplierCleanup(t *testing.T) {
 		t.Fatal("leaked scope")
 	}
 }
+
+func TestConcurrentMigrate(t *testing.T) {
+	t.Parallel()
+	owner := emptyDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cfg := owner.Config()
+	cfg.ConnConfig.RuntimeParams["application_name"] = "second_owner"
+	second, err := pgxpool.NewWithConfig(ctx, cfg)
+	must(t, err)
+	t.Cleanup(second.Close)
+	_, err = owner.Exec(ctx, `
+ CREATE FUNCTION pause_models() RETURNS event_trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands() WHERE object_identity='public.ai_models') THEN
+ PERFORM pg_advisory_xact_lock(251);
+ END IF;
+ END $$;
+ CREATE EVENT TRIGGER pause_models ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
+ EXECUTE FUNCTION pause_models()`)
+	must(t, err)
+	gate, err := owner.Begin(ctx)
+	must(t, err)
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	_, err = gate.Exec(ctx, "SELECT pg_advisory_xact_lock(251)")
+	must(t, err)
+	// A blocked CREATE waits on a transaction ID. Goose polls its session lock.
+	waitFor := func(query string, done <-chan error) {
+		t.Helper()
+		for {
+			var ready bool
+			_, err := gate.Exec(ctx, "SELECT pg_stat_clear_snapshot()")
+			must(t, err)
+			must(t, gate.QueryRow(ctx, query).Scan(&ready))
+			if ready {
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("migration ended before barrier: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	go func() { firstDone <- Migrate(ctx, owner) }()
+	waitFor(`SELECT EXISTS(SELECT FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted)`, firstDone)
+	go func() { secondDone <- Migrate(ctx, second) }()
+	waitFor(`SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND application_name='second_owner'
+ AND (wait_event='transactionid' OR (state='idle' AND query LIKE '%pg_try_advisory_lock%')))`, secondDone)
+	must(t, gate.Commit(ctx))
+	must(t, <-firstDone)
+	must(t, <-secondDone)
+	must(t, Migrate(ctx, owner))
+	var ok bool
+	must(t, owner.QueryRow(ctx, `SELECT count(*)=4 AND count(DISTINCT version_id)=4
+ AND to_regclass('public.ai_models_supplier_idx') IS NOT NULL
+ FROM ai_go_version WHERE version_id>0 AND is_applied`).Scan(&ok))
+	if !ok {
+		t.Fatal("expected one complete migration chain")
+	}
+}
