@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.3.1](https://github.com/ostendorf-cloud/ai-go/compare/v0.3.0...v0.3.1) (2026-12-29)
+
+### Bug Fixes
+
+- address four ai-go consumer contract faults ([#18](https://github.com/ostendorf-cloud/ai-go/pull/18))
+- reach the Claude API when the address has no path ([#13](https://github.com/ostendorf-cloud/ai-go/pull/13))
+
 ## [v0.3.0](https://github.com/ostendorf-cloud/ai-go/compare/v0.2.0...v0.3.0) (2026-12-28)
 
 ### Features
