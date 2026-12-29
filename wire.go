@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -149,13 +150,23 @@ func failure(ctx context.Context, err error) error {
 	return ErrTransport
 }
 
+// address returns the base of the requests. The Claude API lives below /v1, and people know its
+// address without a path. An endpoint with a path stays as it is.
+func address(m Model) string {
+	base := strings.TrimRight(m.Endpoint, "/")
+	if u, err := url.Parse(base); m.Provider == Claude && err == nil && u.Path == "" {
+		return base + "/v1"
+	}
+	return base
+}
+
 func send(ctx context.Context, m Model, k Secret, r Request, effort string, n network) (Result, error) {
 	suffix, body := payload(m, r, effort)
 	data, err := json.Marshal(body)
 	if err != nil {
 		return Result{}, ErrInvalid
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.Endpoint, "/")+suffix, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address(m)+suffix, bytes.NewReader(data))
 	if err != nil {
 		return Result{}, ErrInvalid
 	}
